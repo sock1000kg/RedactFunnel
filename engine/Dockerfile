@@ -18,22 +18,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies from the single root pyproject.toml + uv.lock
-COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
-COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-cache
-
-# Copy source code and local model weights (pods run completely offline)
-COPY engine/src/ /app/src/
-COPY engine/models/ /app/models/
-
 # Create non-root user (uid 10001) and configure directory permissions for Kubernetes securityContext
 RUN useradd -u 10001 -m -s /bin/bash appuser && \
     mkdir -p /tmp/Ultralytics /home/appuser/.config /home/appuser/.cache && \
-    chown -R appuser:appuser /app /tmp /home/appuser
+    chown -R appuser:appuser /app /tmp/Ultralytics /home/appuser
 
-# Run as non-root user (uid 10001)
+# Install Python dependencies from the single root pyproject.toml + uv.lock
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+
+# Run build steps that populate /app as uid 10001 to avoid OverlayFS chown copy-up duplication
 USER 10001
+
+COPY --chown=10001:10001 pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-cache
+
+# Copy source code and local model weights (pods run completely offline)
+COPY --chown=10001:10001 engine/src/ /app/src/
+COPY --chown=10001:10001 engine/models/ /app/models/
 
 # Default entrypoint
 CMD ["python", "-m", "src.main"]
