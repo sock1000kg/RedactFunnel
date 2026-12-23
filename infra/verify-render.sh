@@ -422,6 +422,75 @@ sys.exit(1 if problems else 0)
 WORKERS
 }
 
+# Rule 10: Worker runtime settings (CPU vs GPU overlay)
+check_worker_runtime() {
+  local file="$1"
+  local expected_runtime="$2"
+  python3 - "$file" "$expected_runtime" <<'RUNTIME'
+import sys, yaml
+
+path, runtime = sys.argv[1], sys.argv[2]
+expected_workers = {"image-worker", "video-worker"}
+found = set()
+problems = []
+
+for doc in yaml.safe_load_all(open(path)):
+    if not doc or doc.get("kind") != "Deployment":
+        continue
+    name = (doc.get("metadata") or {}).get("name")
+    if name not in expected_workers:
+        continue
+    found.add(name)
+    spec = ((doc.get("spec") or {}).get("template") or {}).get("spec") or {}
+    containers = spec.get("containers") or []
+    if not containers:
+        problems.append(f"Deployment/{name}: no containers")
+        continue
+    c = containers[0]
+    env = {e.get("name"): e.get("value") for e in (c.get("env") or []) if "name" in e}
+    res = c.get("resources") or {}
+    req_gpu = (res.get("requests") or {}).get("nvidia.com/gpu")
+    lim_gpu = (res.get("limits") or {}).get("nvidia.com/gpu")
+    image = c.get("image") or ""
+    tag = image.rsplit(":", 1)[-1] if ":" in image.rsplit("/", 1)[-1] else ""
+    sel = (spec.get("nodeSelector") or {}).get("kubernetes.io/hostname")
+    runtime_class = spec.get("runtimeClassName")
+
+    if runtime == "cpu":
+        if env.get("DEVICE") != "cpu":
+            problems.append(f"Deployment/{name}: DEVICE is {env.get('DEVICE')!r}, expected 'cpu'")
+        if str(env.get("YOLO_IMGSZ")) != "960":
+            problems.append(f"Deployment/{name}: YOLO_IMGSZ is {env.get('YOLO_IMGSZ')!r}, expected '960'")
+        if req_gpu is not None or lim_gpu is not None:
+            problems.append(f"Deployment/{name}: unexpected nvidia.com/gpu request/limit ({req_gpu!r}/{lim_gpu!r}) on CPU overlay")
+    elif runtime == "gpu":
+        if not tag.endswith("-gpu"):
+            problems.append(f"Deployment/{name}: image tag {tag!r} does not end with '-gpu' (image={image!r})")
+        if env.get("DEVICE") != "gpu":
+            problems.append(f"Deployment/{name}: DEVICE is {env.get('DEVICE')!r}, expected 'gpu'")
+        if str(env.get("YOLO_IMGSZ")) != "1280":
+            problems.append(f"Deployment/{name}: YOLO_IMGSZ is {env.get('YOLO_IMGSZ')!r}, expected '1280'")
+        if str(req_gpu) != "1":
+            problems.append(f"Deployment/{name}: resources.requests['nvidia.com/gpu'] is {req_gpu!r}, expected '1'")
+        if str(lim_gpu) != "1":
+            problems.append(f"Deployment/{name}: resources.limits['nvidia.com/gpu'] is {lim_gpu!r}, expected '1'")
+        if runtime_class != "nvidia":
+            problems.append(f"Deployment/{name}: runtimeClassName is {runtime_class!r}, expected 'nvidia'")
+        if sel == "home-server":
+            problems.append(f"Deployment/{name}: nodeSelector still pins kubernetes.io/hostname to 'home-server'")
+    else:
+        problems.append(f"unknown expected runtime: {runtime!r}")
+
+missing = expected_workers - found
+if missing:
+    problems.append(f"missing expected worker deployments: {sorted(missing)}")
+
+for p in problems:
+    print("PROBLEM:", p)
+sys.exit(1 if problems else 0)
+RUNTIME
+}
+
 MEM_LIMIT_TOTAL_MI=0
 MEM_STEADY_TOTAL_MI=0
 
@@ -485,6 +554,66 @@ if [ -n "${out:-}" ]; then
   echo "$worker_result" | grep '^WORKER:' | sed 's/^WORKER: /     /'
   worker_total="$(echo "$worker_result" | awk '/TOTAL_WORKER_MI/ {print $2}')"
   echo "     Total worker peak memory limits: ${worker_total:-0}Mi"
+
+  if rt_result="$(check_worker_runtime "$out" cpu)"; then
+    pass "$ns: CPU workers set DEVICE=cpu, YOLO_IMGSZ=960, and no nvidia.com/gpu"
+  else
+    echo "$rt_result" | grep '^PROBLEM:' | sed "s/^/FAIL: /"
+    FAILURES=$((FAILURES + 1))
+  fi
+fi
+
+echo
+echo "== GPU Overlay (overlays/gpu)"
+gpu_out="$(render "overlays/gpu")" || {
+  fail "kustomize build overlays/gpu"
+}
+if [ -n "${gpu_out:-}" ]; then
+  pass "kustomize build overlays/gpu"
+
+  if check_app_namespace "$gpu_out"; then
+    pass "overlays/gpu: all app-level resources land in namespace imgproc, nothing in default"
+  else
+    fail "overlays/gpu: namespace checks failed"
+  fi
+
+  if check_pullable_images "$gpu_out"; then
+    pass "overlays/gpu: no unpullable MinIO images"
+  else
+    fail "overlays/gpu: unpullable MinIO image found"
+  fi
+
+  if check_volume_ownership "$gpu_out"; then
+    pass "overlays/gpu: non-root workloads with PVC set a pod fsGroup"
+  else
+    fail "overlays/gpu: non-root PVC workload without a pod fsGroup"
+  fi
+
+  if check_blob_route "$gpu_out"; then
+    pass "overlays/gpu: minio-blob route allows GET and HEAD only for blob-imgproc.sock1000kg.io.vn"
+  else
+    fail "overlays/gpu: minio-blob route configuration invalid"
+  fi
+
+  if check_duplicate_env "$gpu_out"; then
+    pass "overlays/gpu: no duplicate env names in containers"
+  else
+    fail "overlays/gpu: duplicate env names found"
+  fi
+
+  if gpu_worker_result="$(check_workers "$gpu_out")"; then
+    pass "overlays/gpu: workers render with valid contract stream/consumer pairs and matching ScaledObjects"
+  else
+    echo "$gpu_worker_result" | grep '^PROBLEM:' | sed "s/^/FAIL: /"
+    FAILURES=$((FAILURES + 1))
+  fi
+
+  if gpu_rt_result="$(check_worker_runtime "$gpu_out" gpu)"; then
+    pass "overlays/gpu: GPU workers set -gpu tag, DEVICE=gpu, YOLO_IMGSZ=1280, nvidia.com/gpu=1, runtimeClassName=nvidia, and drop home-server pin"
+  else
+    echo "$gpu_rt_result" | grep '^PROBLEM:' | sed "s/^/FAIL: /"
+    FAILURES=$((FAILURES + 1))
+  fi
 fi
 
 keda_out="$(render cluster/keda)" || fail "kustomize build cluster/keda"

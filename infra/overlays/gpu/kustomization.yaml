@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# GPU runtime overlay for RedactFunnel (namespace imgproc).
+# Rendered with: kubectl kustomize --enable-helm infra/overlays/gpu
+# Deployed with: RUNTIME=gpu infra/deploy.sh app  (or: infra/deploy.sh app --runtime gpu)
+resources:
+  - ../../app
+
+images:
+  - name: socknot1000kg/imgproc-engine
+    newTag: main-gpu
+
+patches:
+  - path: workers-gpu-patch.yaml
