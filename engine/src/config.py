@@ -39,15 +39,15 @@ class Settings(BaseSettings):
 
     # Model weights & defaults
     models_dir: str = "./models"
-    yolo_model_name: str = "yolo26n-1280-e5-dashcam-clean.pt"
+    yolo_model_name: str = "yolo26n-1280-e5-dashcam-clean.onnx"
     # YOLO input size in px (multiple of 32). Larger finds smaller faces/plates but is slower.
     yolo_imgsz: int = 1280
     face_embedding_model: str = "w600k_mbf.onnx"
 
     # Detection modes: <model_file>@<imgsz>:face=<face_threshold>,plate=<plate_threshold>
-    mode_fast: str = "yolo26n-1280-e5-dashcam-clean.pt@1280:face=0.17,plate=0.11"
+    mode_fast: str = "yolo26n-1280-e5-dashcam-clean.onnx@1280:face=0.17,plate=0.11"
     # Max privacy face threshold 0.08: lowest two-decimal value beating deface precision (0.670 vs 0.643) at 0.787 recall.
-    mode_max_privacy: str = "yolo26s-1280-e5-dashcam-clean.pt@1280:face=0.08,plate=0.05"
+    mode_max_privacy: str = "yolo26s-1280-e5-dashcam-clean.onnx@1280:face=0.08,plate=0.05"
 
     # Resilience & fault tolerance
     max_attempts: int = 3

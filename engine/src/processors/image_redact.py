@@ -54,7 +54,7 @@ class ImageRedactProcessor(BaseProcessor):
 
     def __init__(
         self,
-        model_name: str = "yolo26n-1280-e5-dashcam-clean.pt",
+        model_name: str = "yolo26n-1280-e5-dashcam-clean.onnx",
         face_embedding_model: str = "w600k_mbf.onnx",
         class_mapping: Optional[Dict[str, str]] = None,
         imgsz: int = 1280,
@@ -101,7 +101,7 @@ class ImageRedactProcessor(BaseProcessor):
         if getattr(self, "current_model_path", None) == target_path and hasattr(self, "model") and self.model is not None:
             return  # Cache hit: exact same model weights already loaded
 
-        from ultralytics import YOLO
+        from .yolo_onnx import OnnxYoloDetector
         import gc
 
         logger.info(
@@ -113,15 +113,9 @@ class ImageRedactProcessor(BaseProcessor):
             del self.model
             self.model = None
             gc.collect()
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except ImportError:
-                pass
 
         # 2. Load new model instance
-        self.model = YOLO(target_path)
+        self.model = OnnxYoloDetector(target_path)
         self.current_model_name = target_model_name
         self.current_model_path = target_path
         self.model_tag = os.path.splitext(os.path.basename(target_path))[0]

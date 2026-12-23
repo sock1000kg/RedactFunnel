@@ -185,7 +185,7 @@ def test_vfr_input_is_converted_and_uploaded():
             video_bytes = f.read()
 
     storage = _RecordingStorage()
-    processor = VideoRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.pt", imgsz=640)
+    processor = VideoRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.onnx", imgsz=640)
     _, summary, _ = processor.process(
         input_bytes=video_bytes,
         params={},
@@ -568,7 +568,7 @@ def test_two_pass_video_redaction_pipeline():
     video_bytes = _create_synthetic_video(width=320, height=240, fps=25.0, num_frames=25)
 
     processor = VideoRedactProcessor(
-        model_name="yolo26n-1280-e5-dashcam-clean.pt",
+        model_name="yolo26n-1280-e5-dashcam-clean.onnx",
         imgsz=640,
     )
 
@@ -638,7 +638,7 @@ def test_track_level_face_whitelist_matching():
     whitelist_mgr = WhitelistManager(embedder=controlled_embedder)
 
     processor = VideoRedactProcessor(
-        model_name="yolo26n-1280-e5-dashcam-clean.pt",
+        model_name="yolo26n-1280-e5-dashcam-clean.onnx",
         face_embedder=controlled_embedder,
         whitelist_manager=whitelist_mgr,
     )
@@ -712,7 +712,7 @@ def test_track_level_face_whitelist_matching():
 def test_whitelist_reference_error_propagation():
     """Verify WhitelistReferenceError is raised when reference face is invalid."""
     print("Test 11: Kiểm tra ném WhitelistReferenceError khi ảnh mẫu hỏng/rỗng...")
-    processor = VideoRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.pt")
+    processor = VideoRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.onnx")
     video_bytes = _create_synthetic_video(width=320, height=240, fps=25.0, num_frames=10)
 
     # Reference spec with empty bytes
@@ -751,7 +751,7 @@ def test_two_pass_video_redaction_with_whitelist_e2e():
     whitelist_mgr = WhitelistManager(embedder=embedder)
 
     processor = VideoRedactProcessor(
-        model_name="yolo26n-1280-e5-dashcam-clean.pt",
+        model_name="yolo26n-1280-e5-dashcam-clean.onnx",
         face_embedder=embedder,
         whitelist_manager=whitelist_mgr,
     )
@@ -1960,14 +1960,14 @@ def test_candidate_pool_merges_windows_on_long_tracks():
 
 def test_new_object_first_frame_keeps_tracker_id():
     """Verify an object's first frame keeps ByteTrack's own id instead of getting a stand-in id."""
-    from ultralytics.engine.results import Boxes
+    from src.processors.yolo_onnx import DetectionBoxes
 
     proc = VideoRedactProcessor()
     tracker = proc._make_tracker(fps=25.0, floor=0.25, track_low_thresh=0.05)
     frame = np.zeros((720, 1280, 3), np.uint8)
 
     def detections(rows):
-        return Boxes(np.array(rows, dtype=np.float32), orig_shape=(720, 1280)).numpy()
+        return DetectionBoxes.from_array(np.array(rows, dtype=np.float32))
 
     proc._tracked_and_untracked(tracker, detections(np.zeros((0, 6), dtype=np.float32)), frame)
     frame2 = proc._tracked_and_untracked(tracker, detections([[100, 100, 200, 200, 0.9, 0]]), frame)
@@ -1982,17 +1982,17 @@ def test_new_object_first_frame_keeps_tracker_id():
 
 def test_low_confidence_object_keeps_one_track_id():
     """A still box at Max privacy confidence (0.2) keeps one track id across frames instead of a new id per frame."""
-    from ultralytics.engine.results import Boxes
+    from src.processors.yolo_onnx import DetectionBoxes
 
     tracker = VideoRedactProcessor()._make_tracker(fps=25.0, floor=0.05, track_low_thresh=0.05)
     frame = np.zeros((720, 1280, 3), np.uint8)
-    empty = Boxes(np.zeros((0, 6), dtype=np.float32), orig_shape=(720, 1280)).numpy()
+    empty = DetectionBoxes.from_array(np.zeros((0, 6), dtype=np.float32))
     VideoRedactProcessor._tracked_and_untracked(tracker, empty, frame)
     ids = []
     for step in range(5):
-        det = Boxes(
-            np.array([[100 + step, 100, 160 + step, 140, 0.2, 0]], dtype=np.float32), orig_shape=(720, 1280)
-        ).numpy()
+        det = DetectionBoxes.from_array(
+            np.array([[100 + step, 100, 160 + step, 140, 0.2, 0]], dtype=np.float32)
+        )
         rows = VideoRedactProcessor._tracked_and_untracked(tracker, det, frame)
         assert len(rows) == 1
         ids.append(rows[0][1])
@@ -2001,14 +2001,14 @@ def test_low_confidence_object_keeps_one_track_id():
 
 def test_tracked_and_untracked_returns_each_detection_once():
     """Verify every detection comes back exactly once when two new tracks are created on the same frame."""
-    from ultralytics.engine.results import Boxes
+    from src.processors.yolo_onnx import DetectionBoxes
 
     proc = VideoRedactProcessor()
     tracker = proc._make_tracker(fps=25.0, floor=0.25, track_low_thresh=0.05)
     frame = np.zeros((720, 1280, 3), np.uint8)
 
     def detections(rows):
-        return Boxes(np.array(rows, dtype=np.float32), orig_shape=(720, 1280)).numpy()
+        return DetectionBoxes.from_array(np.array(rows, dtype=np.float32))
 
     proc._tracked_and_untracked(tracker, detections(np.zeros((0, 6), dtype=np.float32)), frame)
     rows = proc._tracked_and_untracked(

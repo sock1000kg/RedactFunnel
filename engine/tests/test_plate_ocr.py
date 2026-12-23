@@ -165,7 +165,7 @@ def test_privacy_by_design_policy():
 
 def test_image_redact_with_plate_whitelist_e2e():
     """Verify ImageRedactProcessor whitelists authorized plates and redacts unauthorized plates."""
-    processor = ImageRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.pt")
+    processor = ImageRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.onnx")
 
     # Create synthetic base image 640x480 with gray background
     img = np.full((480, 640, 3), 150, dtype=np.uint8)

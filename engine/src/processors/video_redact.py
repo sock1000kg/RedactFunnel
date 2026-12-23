@@ -1071,7 +1071,7 @@ class VideoRedactProcessor(BaseProcessor):
 
     def __init__(
         self,
-        model_name: str = "yolo26n-1280-e5-dashcam-clean.pt",
+        model_name: str = "yolo26n-1280-e5-dashcam-clean.onnx",
         face_embedding_model: str = "w600k_mbf.onnx",
         class_mapping: Optional[Dict[str, str]] = None,
         imgsz: int = 1280,
@@ -1155,11 +1155,11 @@ class VideoRedactProcessor(BaseProcessor):
         self.model_tag = os.path.splitext(os.path.basename(target_path))[0]
 
     def _get_model(self):
-        """Lazy load YOLO model."""
+        """Lazy load ONNX YOLO model."""
         if self._model is None:
-            from ultralytics import YOLO
-            logger.info(f"Loading YOLO model for video-redact from: {self.chosen_model_path}...")
-            self._model = YOLO(self.chosen_model_path)
+            from .yolo_onnx import OnnxYoloDetector
+            logger.info(f"Loading ONNX YOLO model for video-redact from: {self.chosen_model_path}...")
+            self._model = OnnxYoloDetector(self.chosen_model_path)
             logger.info(f"YOLO model ({self.model_tag}) loaded successfully!")
         return self._model
 
@@ -1730,35 +1730,25 @@ class VideoRedactProcessor(BaseProcessor):
             )
 
     def _make_tracker(self, fps: float, floor: float, track_low_thresh: float):
-        """A fresh tracker for one video (no IDs carried over from the previous job).
+        """A fresh standalone ByteTrack instance for one video (no IDs carried over from the previous job).
 
         Default ByteTrack settings for redaction: the class floor starts and keeps tracks, a 2-second buffer and
         match_thresh 0.75 keep IDs through camera shake, and fuse_score is off so matching is by overlap alone.
         Why no fuse_score: it multiplies overlap by confidence, so at Max privacy thresholds (boxes around 0.2) even a
         box that did not move cannot match its own track, and every frame started a new one (8,694 one-frame tracks on
         a 33 s dashcam clip). Plain IoU matching on purpose: buffered boxes (C-BIoU) let a track jump to a neighbouring
-        face, which handed strangers to the owner's allow-listed track (face-test1, 2026-12-05). Any other configured
-        tracker YAML is used as is.
+        face, which handed strangers to the owner's allow-listed track (face-test1, 2026-12-05).
         """
-        from ultralytics.trackers.track import TRACKER_MAP
-        from ultralytics.utils import YAML, IterableSimpleNamespace
-        from ultralytics.utils.checks import check_yaml
+        from .bytetrack import ByteTrack
 
-        configured_tracker = getattr(settings, "video_tracker", self.tracker_config)
-        if configured_tracker == "bytetrack.yaml" and self.tracker_config == "bytetrack.yaml":
-            cfg = {
-                "tracker_type": "bytetrack",
-                "track_high_thresh": floor,
-                "new_track_thresh": floor,
-                "track_low_thresh": track_low_thresh,
-                "track_buffer": max(60, round(fps * 2)),
-                "match_thresh": 0.75,
-                "fuse_score": False,
-            }
-        else:
-            cfg = YAML.load(check_yaml(self.tracker_config))
-        args = IterableSimpleNamespace(**cfg)
-        return TRACKER_MAP[args.tracker_type](args=args)
+        return ByteTrack(
+            track_high_thresh=floor,
+            track_low_thresh=track_low_thresh,
+            new_track_thresh=floor,
+            track_buffer=max(60, round(fps * 2)),
+            match_thresh=0.75,
+            fuse_score=False,
+        )
 
     @staticmethod
     def _tracked_and_untracked(tracker, det, frame) -> List[Tuple[List[float], Optional[int], float, int]]:
