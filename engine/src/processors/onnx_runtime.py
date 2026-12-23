@@ -16,6 +16,17 @@ logger = logging.getLogger(__name__)
 
 GPU_PROVIDERS: tuple[str, ...] = ("CUDAExecutionProvider",)
 _VALID_DEVICES: frozenset[str] = frozenset({"auto", "cpu", "gpu"})
+_gpu_dlls_preloaded = False
+
+
+def _preload_gpu_dlls() -> None:
+    """Preload pip-installed NVIDIA CUDA/cuDNN shared libraries once per process."""
+    global _gpu_dlls_preloaded
+    if _gpu_dlls_preloaded:
+        return
+    if hasattr(ort, "preload_dlls"):
+        ort.preload_dlls()
+    _gpu_dlls_preloaded = True
 
 
 def _normalize_device(device: str | None) -> str:
@@ -82,6 +93,8 @@ def create_session(
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
     providers = resolve_providers(device)
+    if "CUDAExecutionProvider" in providers:
+        _preload_gpu_dlls()
     session = ort.InferenceSession(
         model_path,
         sess_options=opts,

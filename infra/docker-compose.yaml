@@ -133,7 +133,9 @@ services:
     build:
       context: ..
       dockerfile: engine/Dockerfile
-    image: imgproc-engine:local
+      args:
+        RUNTIME: cpu
+    image: imgproc-engine:local-cpu
     depends_on:
       nats-setup:
         condition: service_completed_successfully
@@ -149,7 +151,7 @@ services:
       MINIO_SECURE: "false"
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in infra/.env}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in infra/.env}
-      YOLO_CONFIG_DIR: /tmp/Ultralytics
+      DEVICE: auto
       HOME: /tmp
     restart: unless-stopped
 
