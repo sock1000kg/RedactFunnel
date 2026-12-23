@@ -14,6 +14,8 @@ import sys
 
 import cv2
 import numpy as np
+import onnxruntime as ort
+import pytest
 from PIL import Image
 
 # Ensure engine is on sys.path
@@ -287,4 +289,11 @@ def test_fuzzy_levenshtein_plate_matching():
     is_m5, target5 = PlateWhitelistManager.is_plate_match("67B112345", norm_wl)
     assert is_m5 is False
     assert target5 is None
+
+
+def test_plate_ocr_gpu_fails_fast_without_cuda():
+    if "CUDAExecutionProvider" in ort.get_available_providers():
+        pytest.skip("CUDA is available on this host")
+    with pytest.raises(RuntimeError, match="DEVICE=gpu"):
+        PlateOCRRecognizer(device="gpu")
 

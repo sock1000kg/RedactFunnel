@@ -5,7 +5,7 @@ All runtime defaults live here as typed BaseSettings fields (loaded from environ
 
 import shutil
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     minio_secret_key: str = "CHANGE_ME_minio_local"
     minio_secure: bool = False
 
+    # Inference device selection: auto prefers CUDA when available, cpu forces CPU, gpu fails fast without CUDA.
+    device: Literal["auto", "cpu", "gpu"] = "auto"
+
     # Model weights & defaults
     models_dir: str = "./models"
     yolo_model_name: str = "yolo26n-1280-e5-dashcam-clean.pt"
@@ -59,6 +62,13 @@ class Settings(BaseSettings):
     # Whitelist biometric cache (Contract §5 & GDPR)
     whitelist_cache_ttl_seconds: int = 900
     whitelist_max_cache_size: int = 1000
+
+    @field_validator("device", mode="before")
+    @classmethod
+    def _normalize_device(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
     @field_validator("nats_subjects", mode="before")
     @classmethod

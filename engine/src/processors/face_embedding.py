@@ -1,18 +1,27 @@
 """Face Embedding extraction module using lightweight MobileFaceNet / ArcFace ONNX.
 
-Optimized for CPU execution with low RAM footprint (< 35MB) and low latency (< 20ms/face).
-Supports both onnxruntime (preferred) and cv2.dnn (zero-dependency fallback).
+Runs both MobileFaceNet (w600k_mbf.onnx) and YuNet face alignment (yunet.onnx)
+on the shared ONNX Runtime helper so CPU and GPU execution share one code path.
 """
-import os
 import logging
+import os
 from typing import Optional
-import numpy as np
+
 import cv2
+import numpy as np
+
+from src.processors.onnx_runtime import create_session
 
 logger = logging.getLogger(__name__)
 
 # ArcFace expects 112x112 BGR input crops.
 ARCFACE_INPUT_SIZE = 112
+
+# YuNet 2023mar static input resolution and decoding parameters.
+YUNET_INPUT_SIZE = 640
+YUNET_STRIDES = (8, 16, 32)
+YUNET_SCORE_THRESHOLD = 0.6
+YUNET_NMS_THRESHOLD = 0.3
 
 # Where ArcFace expects the eyes, nose tip and mouth corners inside the 112x112 input.
 ARCFACE_TEMPLATE = np.array(
@@ -48,15 +57,18 @@ class FaceEmbedder:
         model_name: str = "w600k_mbf.onnx",
         models_dir: str = "models",
         align_model: str = "yunet.onnx",
+        device: Optional[str] = None,
     ):
         self.model_name = model_name
         self.models_dir = models_dir
         self.align_model = align_model
-        self._detector = None
+        self.device = device
+        self._align_session = None
+        self._align_input_name = None
+        self._align_output_names = None
         self._align_unavailable = False
         self._align_warned = False
         self.session = None
-        self.net = None
         self.backend = None
 
         candidate_paths = [
@@ -85,52 +97,87 @@ class FaceEmbedder:
         self._align_path = os.path.join(os.path.dirname(model_path), align_model)
 
     def _init_runtime(self, model_path: str):
-        """Initialize ONNX Runtime or cv2.dnn backend."""
-        try:
-            import onnxruntime as ort
-
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = 2
-            opts.inter_op_num_threads = 1
-            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-
-            self.session = ort.InferenceSession(
-                model_path,
-                sess_options=opts,
-                providers=["CPUExecutionProvider"],
-            )
-            self.input_name = self.session.get_inputs()[0].name
-            self.backend = "onnxruntime"
-            logger.info(f"FaceEmbedder initialized with onnxruntime backend from {model_path}")
-            return
-        except ImportError:
-            logger.info("onnxruntime not installed, attempting fallback to cv2.dnn...")
-        except Exception as e:
-            logger.warning(f"Failed to initialize onnxruntime: {e}, falling back to cv2.dnn...")
-
-        # Fallback to OpenCV DNN module
-        try:
-            self.net = cv2.dnn.readNetFromONNX(model_path)
-            self.backend = "cv2.dnn"
-            logger.info(f"FaceEmbedder initialized with cv2.dnn backend from {model_path}")
-        except Exception as e:
-            logger.error(f"Failed to load ONNX model via cv2.dnn: {e}")
-            raise RuntimeError(f"Could not load face embedding model {model_path}: {e}")
+        """Initialize ONNX Runtime session via the shared helper."""
+        self.session = create_session(model_path, device=self.device)
+        self.input_name = self.session.get_inputs()[0].name
+        self.backend = "onnxruntime"
+        logger.info("FaceEmbedder initialized with onnxruntime backend from %s", model_path)
 
     def _warn_align_once(self, reason: str):
         if not self._align_warned:
             self._align_warned = True
             logger.warning(f"Face alignment unavailable ({reason}); using plain resize (lower accuracy).")
 
-    def _get_detector(self):
-        """Load the YuNet landmark detector once; None if the model file is missing."""
-        if self._detector is None and not self._align_unavailable:
+    def _get_align_session(self):
+        """Load the YuNet ONNX Runtime session once; None if the model file is missing."""
+        if self._align_session is None and not self._align_unavailable:
             if not os.path.isfile(self._align_path):
                 self._align_unavailable = True
                 self._warn_align_once(f"{self._align_path} not found")
             else:
-                self._detector = cv2.FaceDetectorYN.create(self._align_path, "", (320, 320), 0.6)
-        return self._detector
+                self._align_session = create_session(self._align_path, device=self.device)
+                self._align_input_name = self._align_session.get_inputs()[0].name
+                self._align_output_names = [o.name for o in self._align_session.get_outputs()]
+        return self._align_session
+
+    def _decode_yunet_outputs(
+        self, outputs_by_name: dict[str, np.ndarray]
+    ) -> Optional[np.ndarray]:
+        """Decode YuNet 2023mar head outputs at 640x640 and return the largest face's 5 landmarks."""
+        boxes: list[list[float]] = []
+        scores_list: list[float] = []
+        landmarks_list: list[np.ndarray] = []
+
+        for stride in YUNET_STRIDES:
+            grid = YUNET_INPUT_SIZE // stride
+            cls_pred = outputs_by_name[f"cls_{stride}"].reshape(-1)
+            obj_pred = outputs_by_name[f"obj_{stride}"].reshape(-1)
+            bbox_pred = outputs_by_name[f"bbox_{stride}"].reshape(-1, 4)
+            kps_pred = outputs_by_name[f"kps_{stride}"].reshape(-1, 10)
+
+            scores = np.sqrt(
+                np.clip(cls_pred, 0.0, 1.0) * np.clip(obj_pred, 0.0, 1.0)
+            ).reshape(-1)
+            keep = np.where(scores >= YUNET_SCORE_THRESHOLD)[0]
+            if keep.size == 0:
+                continue
+
+            rows = (keep // grid).astype(np.float32)
+            cols = (keep % grid).astype(np.float32)
+            bbox = bbox_pred[keep]
+            kps = kps_pred[keep]
+
+            cx = (cols + bbox[:, 0]) * stride
+            cy = (rows + bbox[:, 1]) * stride
+            bw = np.exp(bbox[:, 2]) * stride
+            bh = np.exp(bbox[:, 3]) * stride
+            x1 = cx - bw / 2.0
+            y1 = cy - bh / 2.0
+
+            kx = (cols[:, None] + kps[:, 0::2]) * stride
+            ky = (rows[:, None] + kps[:, 1::2]) * stride
+            pts = np.stack([kx, ky], axis=-1)  # (N, 5, 2)
+
+            for i in range(keep.size):
+                boxes.append([float(x1[i]), float(y1[i]), float(bw[i]), float(bh[i])])
+                scores_list.append(float(scores[keep[i]]))
+                landmarks_list.append(pts[i])
+
+        if not boxes:
+            return None
+
+        indices = cv2.dnn.NMSBoxes(
+            boxes,
+            scores_list,
+            score_threshold=YUNET_SCORE_THRESHOLD,
+            nms_threshold=YUNET_NMS_THRESHOLD,
+        )
+        if indices is None or len(indices) == 0:
+            return None
+
+        surviving = [int(idx) for idx in np.asarray(indices).reshape(-1)]
+        best_idx = max(surviving, key=lambda idx: boxes[idx][2] * boxes[idx][3])
+        return landmarks_list[best_idx]
 
     def align_crop(self, face_bgr: np.ndarray) -> Optional[np.ndarray]:
         """Align a face crop to ARCFACE_INPUT_SIZE x ARCFACE_INPUT_SIZE using YuNet landmarks.
@@ -139,19 +186,34 @@ class FaceEmbedder:
         so extract_embedding can fall back to resize_crop.
         """
         try:
-            detector = self._get_detector()
-            if detector is None:
+            session = self._get_align_session()
+            if session is None:
                 return None
+
             h, w = face_bgr.shape[:2]
             ph, pw = h // 2, w // 2
             padded = cv2.copyMakeBorder(face_bgr, ph, ph, pw, pw, cv2.BORDER_REPLICATE)
-            detector.setInputSize((padded.shape[1], padded.shape[0]))
-            _, faces = detector.detect(padded)
-            if faces is None or len(faces) == 0:
+            padded_h, padded_w = padded.shape[:2]
+
+            resized = cv2.resize(
+                padded,
+                (YUNET_INPUT_SIZE, YUNET_INPUT_SIZE),
+                interpolation=cv2.INTER_LINEAR,
+            )
+            blob = np.transpose(resized.astype(np.float32), (2, 0, 1))[np.newaxis, ...]
+
+            raw_outputs = session.run(None, {self._align_input_name: blob})
+            outputs_by_name = dict(zip(self._align_output_names, raw_outputs))
+            pts = self._decode_yunet_outputs(outputs_by_name)
+            if pts is None:
                 self._warn_align_once("no face found by YuNet in a crop")
                 return None
-            best = max(faces, key=lambda f: f[2] * f[3])
-            aligned = align_face(padded, best[4:14])
+
+            scale = np.array(
+                [padded_w / float(YUNET_INPUT_SIZE), padded_h / float(YUNET_INPUT_SIZE)],
+                dtype=np.float32,
+            )
+            aligned = align_face(padded, pts * scale)
             if aligned is None:
                 self._warn_align_once("could not estimate the alignment transform")
             return aligned
@@ -175,27 +237,14 @@ class FaceEmbedder:
 
     def embed_aligned(self, face_112: np.ndarray) -> np.ndarray:
         """Run ArcFace on an ARCFACE_INPUT_SIZE x ARCFACE_INPUT_SIZE BGR crop and return an L2-normalized vector."""
-        if self.backend == "onnxruntime":
-            # Convert BGR -> RGB and normalize: (pixel - 127.5) / 127.5
-            face_rgb = cv2.cvtColor(face_112, cv2.COLOR_BGR2RGB).astype(np.float32)
-            face_norm = (face_rgb - 127.5) / 127.5
-            # Transpose to (1, 3, ARCFACE_INPUT_SIZE, ARCFACE_INPUT_SIZE)
-            blob = np.transpose(face_norm, (2, 0, 1))[np.newaxis, ...]
+        # Convert BGR -> RGB and normalize: (pixel - 127.5) / 127.5
+        face_rgb = cv2.cvtColor(face_112, cv2.COLOR_BGR2RGB).astype(np.float32)
+        face_norm = (face_rgb - 127.5) / 127.5
+        # Transpose to (1, 3, ARCFACE_INPUT_SIZE, ARCFACE_INPUT_SIZE)
+        blob = np.transpose(face_norm, (2, 0, 1))[np.newaxis, ...]
 
-            outputs = self.session.run(None, {self.input_name: blob})
-            raw_vec = outputs[0].flatten().astype(np.float32)
-        else:
-            # cv2.dnn fallback
-            blob = cv2.dnn.blobFromImage(
-                face_112,
-                scalefactor=1.0 / 127.5,
-                size=(ARCFACE_INPUT_SIZE, ARCFACE_INPUT_SIZE),
-                mean=(127.5, 127.5, 127.5),
-                swapRB=True,
-            )
-            self.net.setInput(blob)
-            out = self.net.forward()
-            raw_vec = out.flatten().astype(np.float32)
+        outputs = self.session.run(None, {self.input_name: blob})
+        raw_vec = outputs[0].flatten().astype(np.float32)
 
         # L2 normalize
         norm = np.linalg.norm(raw_vec)
