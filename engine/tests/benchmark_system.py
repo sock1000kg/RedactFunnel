@@ -10,11 +10,11 @@ Cách dùng:
   python tests/benchmark_system.py [đường_dẫn_folder_ảnh_hoặc_để_trống_để_tự_sinh]
 """
 import os
+import resource
 import sys
 import time
 import io
 import statistics
-import psutil
 from PIL import Image, ImageDraw
 import numpy as np
 
@@ -27,13 +27,21 @@ if sys.platform == "win32":
 
 # Add engine directory to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from src.processors.base import resolve_model_path
 from src.processors.image_redact import ImageRedactProcessor
+from src.processors.onnx_runtime import resolve_providers
 
 
 def get_current_ram_mb() -> float:
     """Lấy lượng RAM thực tế (Resident Set Size - RSS) mà tiến trình Python đang chiếm dụng."""
-    process = psutil.Process(os.getpid())
-    return process.memory_info().rss / (1024 * 1024)
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        pass
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
 def create_mock_images(num_images=30, width=1920, height=1080) -> list[bytes]:
@@ -68,9 +76,12 @@ def load_images_from_folder(folder_path: str, max_images=100) -> list[bytes]:
     return images
 
 
-def run_benchmark(image_bytes_list: list[bytes], model_name="yolo26n-1280-e5-dashcam-clean.pt", style="pixelate"):
+def run_benchmark(image_bytes_list: list[bytes], model_name="yolo26n-1280-e5-dashcam-clean.onnx", style="pixelate"):
+    providers = resolve_providers()
+    device_env = os.environ.get("DEVICE", "auto")
     print("==================================================")
     print("🚀 BẮT ĐẦU ĐO ĐẠC HIỆU NĂNG ENGINE (SYSTEM BENCHMARK)")
+    print(f"   DEVICE={device_env} | ORT providers={providers}")
     print("==================================================")
 
     # 1. Đo Baseline RAM
@@ -122,11 +133,12 @@ def run_benchmark(image_bytes_list: list[bytes], model_name="yolo26n-1280-e5-das
     print("\n==================================================")
     print("📊 BẢNG KẾT QUẢ ĐO ĐẠC HIỆU NĂNG (DÙNG CHO BÁO CÁO)")
     print("==================================================")
+    model_size_mb = os.path.getsize(resolve_model_path(model_name)) / (1024 * 1024)
     table_md = f"""
 | Chỉ số đo đạc | Giá trị thực tế | Mục tiêu / Ngưỡng an toàn | Đánh giá |
 | :--- | :--- | :--- | :---: |
-| **Mô hình thử nghiệm** | `{model_name}` | YOLOv8n (CPU-only) | ĐẠT |
-| **Kích thước file trọng số** | `{os.path.getsize('engine/models/' + model_name)/(1024*1024):.2f} MB` | < 10 MB | ĐẠT |
+| **Mô hình thử nghiệm** | `{model_name}` | YOLO26n ONNX | ĐẠT |
+| **Kích thước file trọng số** | `{model_size_mb:.2f} MB` | < 10 MB | ĐẠT |
 | **RAM tiêu thụ tĩnh (Model Footprint)** | `{model_ram:.1f} MB` | < 150 MB | ĐẠT |
 | **RAM đỉnh điểm (Peak RAM)** | `{max_ram:.1f} MB` | < 500 MB / Pod | **AN TOÀN (Không OOM)** |
 | **Thời gian xử lý trung bình (Mean)** | `{mean_lat:.1f} ms / ảnh` | < 400 ms | **VƯỢT CHUẨN** |
