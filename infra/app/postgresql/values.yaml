@@ -2,9 +2,6 @@
 # Rendered with: kubectl kustomize --enable-helm infra/app
 architecture: standalone
 
-global:
-  defaultStorageClass: local-path
-
 # Bitnami's Docker Hub `bitnami/postgresql` repo no longer publishes version
 # tags (only a rolling `latest`), and `bitnamilegacy/postgresql` stops at 17.x.
 # Pin the 18.6.0 image by digest instead so the rendered manifests never carry
@@ -24,13 +21,15 @@ auth:
     adminPasswordKey: postgres-password
     userPasswordKey: password
 
+# A hostPath dir is created root-owned; this init container chowns it for the postgres user (1001)
+volumePermissions:
+  enabled: true
+
 primary:
-  nodeSelector:
-    kubernetes.io/hostname: home-server
   persistence:
     enabled: true
+    existingClaim: imgproc-postgres-data
     size: 5Gi
-    storageClass: local-path
   resources:
     requests:
       cpu: 50m

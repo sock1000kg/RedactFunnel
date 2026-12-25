@@ -23,7 +23,7 @@ spec:
         imgproc.io/pool: image
     spec:
       nodeSelector:
-        kubernetes.io/hostname: home-server
+        node-role.kubernetes.io/workload: "true"
       terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true

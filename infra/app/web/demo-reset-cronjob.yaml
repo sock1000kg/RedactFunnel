@@ -22,7 +22,7 @@ spec:
         spec:
           restartPolicy: OnFailure
           nodeSelector:
-            kubernetes.io/hostname: home-server
+            node-role.kubernetes.io/workload: "true"
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
