@@ -9,6 +9,12 @@ export interface RedactionBox {
   height: number;
 }
 
+export type RedactionShape = "rect" | "oval";
+
+export function redactionShapeForLabel(label?: string | null): RedactionShape {
+  return (label ?? "").trim().toLowerCase() === "face" ? "oval" : "rect";
+}
+
 /**
  * Draws blur, pixelate, or blackout redaction onto a 2D canvas context using the Engine's box-relative formula.
  *
@@ -21,6 +27,7 @@ export function drawRedaction(
   style: string,
   strength: number,
   padding = 0.1,
+  shape: RedactionShape = "rect",
 ): void {
   const horizontal = box.width * padding;
   const vertical = box.height * padding;
@@ -29,30 +36,44 @@ export function drawRedaction(
   const width = Math.min(context.canvas.width - x, box.width + horizontal * 2);
   const height = Math.min(context.canvas.height - y, box.height + vertical * 2);
 
-  if (style === "blackout") {
-    context.fillStyle = "#000000"; // the Engine's blackout is pure black (np.zeros_like)
-    context.fillRect(x, y, width, height);
-    return;
+  const isOval = shape === "oval";
+  if (isOval) {
+    context.save();
+    context.beginPath();
+    context.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2);
+    context.clip();
   }
 
-  if (style === "blur") {
-    blurRegion(context, x, y, width, height, Math.max(0.8, (width * strength) / 100));
-    return;
-  }
+  try {
+    if (style === "blackout") {
+      context.fillStyle = "#000000"; // the Engine's blackout is pure black (np.zeros_like)
+      context.fillRect(x, y, width, height);
+      return;
+    }
 
-  // Why: Match Engine Contract §2 pixelate mosaic cell size = padded box width / strength
-  const pixelSize = Math.max(1, width / Math.max(1, strength));
-  const temporary = document.createElement("canvas");
-  temporary.width = Math.max(1, Math.ceil(width / pixelSize));
-  temporary.height = Math.max(1, Math.ceil(height / pixelSize));
-  const temporaryContext = temporary.getContext("2d");
-  if (!temporaryContext) return;
-  temporaryContext.imageSmoothingEnabled = true;
-  temporaryContext.drawImage(context.canvas, x, y, width, height, 0, 0, temporary.width, temporary.height);
-  context.save();
-  context.imageSmoothingEnabled = false;
-  context.drawImage(temporary, 0, 0, temporary.width, temporary.height, x, y, width, height);
-  context.restore();
+    if (style === "blur") {
+      blurRegion(context, x, y, width, height, Math.max(0.8, (width * strength) / 100));
+      return;
+    }
+
+    // Why: Match Engine Contract §2 pixelate mosaic cell size = padded box width / strength
+    const pixelSize = Math.max(1, width / Math.max(1, strength));
+    const temporary = document.createElement("canvas");
+    temporary.width = Math.max(1, Math.ceil(width / pixelSize));
+    temporary.height = Math.max(1, Math.ceil(height / pixelSize));
+    const temporaryContext = temporary.getContext("2d");
+    if (!temporaryContext) return;
+    temporaryContext.imageSmoothingEnabled = true;
+    temporaryContext.drawImage(context.canvas, x, y, width, height, 0, 0, temporary.width, temporary.height);
+    context.save();
+    context.imageSmoothingEnabled = false;
+    context.drawImage(temporary, 0, 0, temporary.width, temporary.height, x, y, width, height);
+    context.restore();
+  } finally {
+    if (isOval) {
+      context.restore();
+    }
+  }
 }
 
 /**

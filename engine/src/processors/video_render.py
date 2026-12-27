@@ -185,13 +185,14 @@ class VideoRenderProcessor(BaseProcessor):
             input_video_path, metadata, audio_path, _ = self.renderer._prepare_input(work_dir, input_bytes)
             output_video_path = os.path.join(work_dir, "output.mp4")
 
-            boxes_by_frame: Dict[int, List[List[int]]] = {}
+            boxes_by_frame: Dict[int, List[Tuple[List[int], str]]] = {}
             for track_entry in track_data.get("tracks", []):
                 if track_entry.get("trackId") in redact_id_set:
+                    track_label = str(track_entry.get("label", ""))
                     for row in track_entry.get("boxes", []):
                         frame_idx = int(row[0])
                         boxes_by_frame.setdefault(frame_idx, []).append(
-                            [int(row[1]), int(row[2]), int(row[3]), int(row[4])]
+                            ([int(row[1]), int(row[2]), int(row[3]), int(row[4])], track_label)
                         )
 
             normalized_custom_tracks: List[Dict[str, Any]] = []
@@ -205,7 +206,7 @@ class VideoRenderProcessor(BaseProcessor):
                     metadata.height,
                 )
                 for f, box in ct_boxes.items():
-                    boxes_by_frame.setdefault(f, []).append(box)
+                    boxes_by_frame.setdefault(f, []).append((box, CUSTOM_TRACK_LABEL))
                 normalized_custom_tracks.append(
                     {
                         "keyframes": [

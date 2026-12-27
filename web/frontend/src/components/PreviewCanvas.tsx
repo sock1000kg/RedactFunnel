@@ -2,7 +2,7 @@
  * Local-only preview using a bundled sample image. It is never uploaded or sent to the Engine.
  */
 import { useEffect, useRef, useState } from "react";
-import { drawRedaction } from "../redaction-draw";
+import { drawRedaction, redactionShapeForLabel } from "../redaction-draw";
 
 export interface PreviewCanvasProps {
   style: string;
@@ -68,7 +68,7 @@ export function PreviewCanvas({ style, strength, targets = ["face", "plate"], pa
             width: (x2 - x1) * scaleX,
             height: (y2 - y1) * scaleY,
           };
-          drawRedaction(context, box, style, strength, padding);
+          drawRedaction(context, box, style, strength, padding, redactionShapeForLabel(target));
         }
       }
     };

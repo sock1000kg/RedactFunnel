@@ -43,6 +43,7 @@ from .base import (
     DEFAULT_REVIEW_THRESHOLD,
     DEFAULT_REDACTION_STRENGTHS,
     apply_redaction_style,
+    redaction_shape_for_label,
 )
 from .image_redact import InvalidInputFileError
 from .face_embedding import FaceEmbedder
@@ -718,6 +719,18 @@ class TrackManager:
                 boxes.append(track.held_boxes[frame_idx])
         return boxes
 
+    def get_active_redaction_targets(self, frame_idx: int) -> List[Tuple[List[int], str]]:
+        """Retrieve (box, label) tuples of all tracks that must be redacted on a specific frame."""
+        targets: List[Tuple[List[int], str]] = []
+        for track in self.tracks.values():
+            if not track.redacted:
+                continue
+            if frame_idx in track.detections:
+                targets.append((track.detections[frame_idx].box, track.label))
+            elif frame_idx in track.held_boxes:
+                targets.append((track.held_boxes[frame_idx], track.label))
+        return targets
+
     def to_contract_summary(self, review_threshold: float = DEFAULT_REVIEW_THRESHOLD) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
         """Export tracks and summary counts conforming 100% to Contract §3 B2."""
         tracks_summary: List[Dict[str, Any]] = []
@@ -1176,9 +1189,14 @@ class VideoRedactProcessor(BaseProcessor):
         return self.whitelist_manager
 
     @staticmethod
-    def _apply_redaction_style(roi: np.ndarray, style: str, strength: Optional[int] = None) -> np.ndarray:
+    def _apply_redaction_style(
+        roi: np.ndarray,
+        style: str,
+        strength: Optional[int] = None,
+        shape: str = "rect",
+    ) -> np.ndarray:
         """Apply blur, pixelate, or blackout to a single region of interest."""
-        return apply_redaction_style(roi, style, strength)
+        return apply_redaction_style(roi, style, strength, shape=shape)
 
     def _match_face_directly(
         self,
@@ -1589,7 +1607,7 @@ class VideoRedactProcessor(BaseProcessor):
                 output_video_path=output_video_path,
                 audio_path=audio_path,
                 metadata=metadata,
-                boxes_for_frame=track_mgr.get_active_redactions,
+                boxes_for_frame=track_mgr.get_active_redaction_targets,
                 crf=crf_value,
                 style=style,
                 strength=strength,
@@ -1938,7 +1956,7 @@ class VideoRedactProcessor(BaseProcessor):
         output_video_path: str,
         audio_path: Optional[str],
         metadata: VideoMetadata,
-        boxes_for_frame: Callable[[int], List[List[int]]],
+        boxes_for_frame: Callable[[int], List[Any]],
         crf: int,
         style: str,
         strength: int,
@@ -1974,9 +1992,13 @@ class VideoRedactProcessor(BaseProcessor):
                 if not ret or frame is None:
                     break
 
-                # Retrieve all active redaction boxes for this frame
+                # Retrieve all active redaction boxes (or (box, label) tuples) for this frame
                 active_boxes = boxes_for_frame(frame_idx)
-                for box in active_boxes:
+                for entry in active_boxes:
+                    if isinstance(entry, tuple) and len(entry) == 2:
+                        box, label = entry
+                    else:
+                        box, label = entry, None
                     x1, y1, x2, y2 = box
                     w_box = x2 - x1
                     h_box = y2 - y1
@@ -1990,7 +2012,9 @@ class VideoRedactProcessor(BaseProcessor):
 
                     if px2 > px1 and py2 > py1:
                         roi = frame[py1:py2, px1:px2]
-                        redacted_roi = self._apply_redaction_style(roi, style, strength)
+                        redacted_roi = self._apply_redaction_style(
+                            roi, style, strength, shape=redaction_shape_for_label(label)
+                        )
                         frame[py1:py2, px1:px2] = redacted_roi
 
                 if ffmpeg_writer is not None:
