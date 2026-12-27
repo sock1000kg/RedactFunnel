@@ -790,15 +790,7 @@ class TrackManager:
 
     def get_active_redactions(self, frame_idx: int) -> List[List[int]]:
         """Retrieve bounding boxes of all tracks that must be redacted on a specific frame."""
-        boxes = []
-        for track in self.tracks.values():
-            if not track.redacted:
-                continue
-            if frame_idx in track.detections:
-                boxes.append(track.detections[frame_idx].box)
-            elif frame_idx in track.held_boxes:
-                boxes.append(track.held_boxes[frame_idx])
-        return boxes
+        return [box for box, _ in self.get_active_redaction_targets(frame_idx)]
 
     def get_active_redaction_targets(self, frame_idx: int) -> List[Tuple[List[int], str]]:
         """Retrieve (box, label) tuples of all tracks that must be redacted on a specific frame."""

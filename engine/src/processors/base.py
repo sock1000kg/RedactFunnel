@@ -205,32 +205,32 @@ def apply_redaction_style(
         ksize = max(3, ksize)
         redacted = cv2.GaussianBlur(roi, (ksize, ksize), sigma)
 
-    if shape == "oval":
-        mask = np.zeros((h, w), dtype=np.uint8)
-        cv2.ellipse(
-            mask,
-            (w // 2, h // 2),
-            (max(1, w // 2), max(1, h // 2)),
-            0,
-            0,
-            360,
-            255,
-            thickness=-1,
-            lineType=cv2.LINE_AA,
-        )
-        if min(w, h) >= 16:
-            feather = max(3, int(round(min(w, h) * 0.08)) | 1)
-            mask = cv2.GaussianBlur(mask, (feather, feather), 0)
-        alpha = mask.astype(np.float32) / 255.0
-        if roi.ndim == 3:
-            alpha = alpha[..., np.newaxis]
-        return np.clip(
-            redacted.astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha),
-            0,
-            255,
-        ).astype(np.uint8)
+    if shape != "oval":
+        return redacted
 
-    return redacted
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.ellipse(
+        mask,
+        (w // 2, h // 2),
+        (max(1, w // 2), max(1, h // 2)),
+        0,
+        0,
+        360,
+        255,
+        thickness=-1,
+        lineType=cv2.LINE_AA,
+    )
+    if min(w, h) >= 16:
+        feather = max(3, int(round(min(w, h) * 0.08)) | 1)
+        mask = cv2.GaussianBlur(mask, (feather, feather), 0)
+    alpha = mask.astype(np.float32) / 255.0
+    if roi.ndim == 3:
+        alpha = alpha[..., np.newaxis]
+    return np.clip(
+        redacted.astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha),
+        0,
+        255,
+    ).astype(np.uint8)
 
 
 class BaseProcessor(ABC):

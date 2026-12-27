@@ -97,13 +97,9 @@ export async function getJobOriginalPresignedUrl(
     throw notFound("Job not found");
   }
 
-  const originalProxyKey = options?.proxy ? videoOriginalProxyKey(job.resultSummary) : null;
-  const sourceKey = videoSourceKey(job.resultSummary);
-  const [bucket, key] = originalProxyKey
-    ? [RESULTS_BUCKET, originalProxyKey]
-    : sourceKey
-      ? [RESULTS_BUCKET, sourceKey]
-      : [UPLOADS_BUCKET, job.inputKey];
+  const resultsKey =
+    (options?.proxy ? videoOriginalProxyKey(job.resultSummary) : null) ?? videoSourceKey(job.resultSummary);
+  const [bucket, key] = resultsKey ? [RESULTS_BUCKET, resultsKey] : [UPLOADS_BUCKET, job.inputKey];
   return storage.presignGetUrl(bucket, key, {
     ttlSeconds: config.PRESIGN_PRIVATE_TTL_SECONDS,
     cacheControl: "private, no-store",
