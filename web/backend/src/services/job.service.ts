@@ -29,6 +29,8 @@ import {
   buildVideoRenderCommand,
   RenderBox,
   resolveOutputExtension,
+  videoOriginalProxyKey,
+  videoProxyKey,
   videoSourceKey,
 } from "../domain";
 import { isVideoFilename } from "../media-types";
@@ -76,14 +78,22 @@ export async function deleteJobById(id: string, userId: string): Promise<void> {
     }
     await storage.deleteObject(RESULTS_BUCKET, job.outputKey);
     const summary = job.resultSummary as Record<string, unknown> | null;
+    const proxyKey = videoProxyKey(summary);
+    if (proxyKey) {
+      await storage.deleteObject(RESULTS_BUCKET, proxyKey);
+    }
     const tracksKey = typeof summary?.tracksKey === "string" ? summary.tracksKey : null;
     // Why count: A failed or active edit row carries the same tracksKey while the original still needs it.
     if (tracksKey && (await countOtherJobsWithTracksKey(tracksKey, job.id)) === 0) {
       await storage.deleteObject(RESULTS_BUCKET, tracksKey);
-      // The CFR copy always travels with the tracks file (same job lineage), so the same reference count decides both.
+      // The CFR copy and original edit proxy always travel with the tracks file (same job lineage), so the same reference count decides all of them.
       const sourceKey = videoSourceKey(summary);
       if (sourceKey) {
         await storage.deleteObject(RESULTS_BUCKET, sourceKey);
+      }
+      const origProxyKey = videoOriginalProxyKey(summary);
+      if (origProxyKey) {
+        await storage.deleteObject(RESULTS_BUCKET, origProxyKey);
       }
     }
   } catch (err) {
@@ -479,11 +489,14 @@ export async function editVideoJob(id: string, userId: string, input: EditVideoJ
       ? (summary.counts as Record<string, unknown>)
       : {};
 
+  // proxyKey belongs to the old rendered output; strip it so the edit job never inherits a stale preview.
+  const { proxyKey: _oldProxyKey, ...sharedSummary } = summary;
+
   return queueEditJob({
     job,
     outputExt: "mp4",
     resultSummary: {
-      ...summary,
+      ...sharedSummary,
       tracks: updatedTracks,
       counts: {
         ...existingCounts,

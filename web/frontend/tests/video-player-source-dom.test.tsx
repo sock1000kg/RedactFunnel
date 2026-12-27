@@ -33,14 +33,18 @@ describe("Video player source", () => {
     }));
     vi.spyOn(api, "getJobTrackBoxes").mockResolvedValue({ version: 1, fps: 30, width: 640, height: 360, tracks: [] });
     const { rerender, container } = render(<VideoResultViewer job={job("A")} detections={[]} onRetry={vi.fn()} />);
-    await waitFor(() => expect(container.querySelector("video")?.getAttribute("src")).toContain("/A/result"));
+    await waitFor(() =>
+      expect(container.querySelector("video")?.getAttribute("src")).toContain("/A/result-url?proxy=1"),
+    );
     fireEvent.click(screen.getByRole("button", { name: /edit redaction/i }));
-    await waitFor(() => expect(container.querySelector("video")?.getAttribute("src")).toContain("/A/original"));
+    await waitFor(() =>
+      expect(container.querySelector("video")?.getAttribute("src")).toContain("/A/original-url?proxy=1"),
+    );
     rerender(<VideoResultViewer job={job("B")} detections={[]} onRetry={vi.fn()} />);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
-    expect(container.querySelector("video")?.getAttribute("src") ?? "NO VIDEO").toContain("/B/result");
+    expect(container.querySelector("video")?.getAttribute("src") ?? "NO VIDEO").toContain("/B/result-url?proxy=1");
   });
 
   it("reloads the video with a fresh URL when it fails to load before any refresh", async () => {

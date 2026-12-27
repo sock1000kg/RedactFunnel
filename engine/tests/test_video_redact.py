@@ -29,6 +29,10 @@ from src.processors.video_redact import (
     VideoMetadata,
     ProgressThrottler,
     CRF_MAP,
+    RESULTS_BUCKET,
+    generate_edit_proxy,
+    result_proxy_key,
+    original_proxy_key,
     max_gap_frames_for_fps,
     hold_frames_for_fps,
     TRACK_HOLD_MS,
@@ -2018,6 +2022,123 @@ def test_tracked_and_untracked_returns_each_detection_once():
     )
     assert len(rows) == 2
     assert all(row[1] is not None for row in rows)
+
+
+def test_proxy_key_helpers():
+    assert result_proxy_key("batch-1/job-1/result.mp4") == "batch-1/job-1/proxy.mp4"
+    assert original_proxy_key("batch-1/job-1/result.mp4") == "batch-1/job-1/original-proxy.mp4"
+    assert result_proxy_key("result.mp4") == "proxy.mp4"
+    assert original_proxy_key("result.mp4") == "original-proxy.mp4"
+
+
+def test_generate_edit_proxy_valid_and_bad_input():
+    proc = VideoRedactProcessor()
+    video_bytes = _create_synthetic_video(width=1280, height=960, fps=30.0, num_frames=10)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "src.mp4")
+        dst = os.path.join(tmp, "proxy.mp4")
+        with open(src, "wb") as f:
+            f.write(video_bytes)
+
+        ok = generate_edit_proxy(src, dst, proc.ffmpeg_bin, 30.0)
+        assert ok is True
+        assert os.path.exists(dst) and os.path.getsize(dst) > 0
+
+        cap = cv2.VideoCapture(dst)
+        assert cap.isOpened()
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        cap.release()
+        assert 0 < height <= 720
+
+        # Non-existent input must return False gracefully without raising.
+        bad_dst = os.path.join(tmp, "bad-proxy.mp4")
+        assert generate_edit_proxy(os.path.join(tmp, "missing.mp4"), bad_dst, proc.ffmpeg_bin, 30.0) is False
+
+
+def test_video_redact_uploads_edit_proxies():
+    class MockStorage:
+        def __init__(self):
+            self.uploads = []
+
+        def upload_file(self, bucket, key, data, content_type):
+            self.uploads.append((bucket, key, len(data), content_type))
+
+    class EmptyDetector:
+        names = {0: "face", 1: "plate"}
+
+        def predict(self, source, conf, imgsz, verbose=False):
+            from src.processors.yolo_onnx import DetectionBoxes
+
+            class _Res:
+                boxes = DetectionBoxes.from_array(np.zeros((0, 6), dtype=np.float32))
+
+            return [_Res()]
+
+    video_bytes = _create_synthetic_video(width=320, height=240, fps=25.0, num_frames=10)
+    storage = MockStorage()
+    proc = VideoRedactProcessor(storage_client=storage)
+    proc._model = EmptyDetector()
+    output_key = "batch-1/job-1/result.mp4"
+
+    out_bytes, summary, content_type = proc.process(
+        input_bytes=video_bytes,
+        params={"redaction": {"targets": ["face"], "style": "blur"}},
+        output_key=output_key,
+        storage_client=storage,
+    )
+
+    assert len(out_bytes) > 0
+    assert content_type == "video/mp4"
+    assert summary["proxyKey"] == "batch-1/job-1/proxy.mp4"
+    assert summary["originalProxyKey"] == "batch-1/job-1/original-proxy.mp4"
+
+    uploaded = {(b, k): (size, ct) for b, k, size, ct in storage.uploads}
+    assert (RESULTS_BUCKET, "batch-1/job-1/proxy.mp4") in uploaded
+    assert uploaded[(RESULTS_BUCKET, "batch-1/job-1/proxy.mp4")][0] > 0
+    assert uploaded[(RESULTS_BUCKET, "batch-1/job-1/proxy.mp4")][1] == "video/mp4"
+    assert (RESULTS_BUCKET, "batch-1/job-1/original-proxy.mp4") in uploaded
+    assert uploaded[(RESULTS_BUCKET, "batch-1/job-1/original-proxy.mp4")][0] > 0
+    assert uploaded[(RESULTS_BUCKET, "batch-1/job-1/original-proxy.mp4")][1] == "video/mp4"
+
+
+def test_video_redact_proxy_upload_failure_is_non_fatal():
+    class FailingProxyStorage:
+        def __init__(self):
+            self.uploads = []
+
+        def upload_file(self, bucket, key, data, content_type):
+            if key.endswith("proxy.mp4"):
+                raise RuntimeError("transient MinIO error")
+            self.uploads.append((bucket, key, len(data), content_type))
+
+    class EmptyDetector:
+        names = {0: "face", 1: "plate"}
+
+        def predict(self, source, conf, imgsz, verbose=False):
+            from src.processors.yolo_onnx import DetectionBoxes
+
+            class _Res:
+                boxes = DetectionBoxes.from_array(np.zeros((0, 6), dtype=np.float32))
+
+            return [_Res()]
+
+    video_bytes = _create_synthetic_video(width=320, height=240, fps=25.0, num_frames=10)
+    storage = FailingProxyStorage()
+    proc = VideoRedactProcessor(storage_client=storage)
+    proc._model = EmptyDetector()
+
+    out_bytes, summary, content_type = proc.process(
+        input_bytes=video_bytes,
+        params={"redaction": {"targets": ["face"], "style": "blur"}},
+        output_key="batch-1/job-1/result.mp4",
+        storage_client=storage,
+    )
+
+    assert len(out_bytes) > 0
+    assert content_type == "video/mp4"
+    assert "proxyKey" not in summary
+    assert "originalProxyKey" not in summary
+    assert summary["tracksKey"] == "batch-1/job-1/tracks.json.gz"
 
 
 if __name__ == "__main__":

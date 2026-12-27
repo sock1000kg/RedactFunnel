@@ -8,7 +8,7 @@ import { RESULTS_BUCKET, storage, UPLOADS_BUCKET } from "../storage";
 import { buildAttachmentContentDisposition } from "../attachment";
 import { JobStatus } from "../generated/prisma/client";
 import { notFound } from "../errors";
-import { videoSourceKey } from "../domain";
+import { videoOriginalProxyKey, videoProxyKey, videoSourceKey } from "../domain";
 
 /**
  * Computes the download filename for a job result using the original filename's stem
@@ -52,7 +52,7 @@ export function buildJobResultFilename(originalFilename: string, outputKey: stri
 export async function getJobResultPresignedUrl(
   id: string,
   userId: string,
-  options?: { download?: boolean },
+  options?: { download?: boolean; proxy?: boolean },
 ): Promise<{ url: string; expiresAt: string }> {
   const job = await getJobOwnedByUser(id, userId);
   if (!job) {
@@ -69,7 +69,10 @@ export async function getJobResultPresignedUrl(
     contentDisposition = buildAttachmentContentDisposition(filename);
   }
 
-  return storage.presignGetUrl(RESULTS_BUCKET, job.outputKey, {
+  const key =
+    options?.proxy && !options?.download ? (videoProxyKey(job.resultSummary) ?? job.outputKey) : job.outputKey;
+
+  return storage.presignGetUrl(RESULTS_BUCKET, key, {
     ttlSeconds: config.PRESIGN_RESULT_TTL_SECONDS,
     contentDisposition,
   });
@@ -87,14 +90,20 @@ export async function getJobResultPresignedUrl(
 export async function getJobOriginalPresignedUrl(
   id: string,
   userId: string,
+  options?: { proxy?: boolean },
 ): Promise<{ url: string; expiresAt: string }> {
   const job = await getJobOwnedByUser(id, userId);
   if (!job) {
     throw notFound("Job not found");
   }
 
+  const originalProxyKey = options?.proxy ? videoOriginalProxyKey(job.resultSummary) : null;
   const sourceKey = videoSourceKey(job.resultSummary);
-  const [bucket, key] = sourceKey ? [RESULTS_BUCKET, sourceKey] : [UPLOADS_BUCKET, job.inputKey];
+  const [bucket, key] = originalProxyKey
+    ? [RESULTS_BUCKET, originalProxyKey]
+    : sourceKey
+      ? [RESULTS_BUCKET, sourceKey]
+      : [UPLOADS_BUCKET, job.inputKey];
   return storage.presignGetUrl(bucket, key, {
     ttlSeconds: config.PRESIGN_PRIVATE_TTL_SECONDS,
     cacheControl: "private, no-store",

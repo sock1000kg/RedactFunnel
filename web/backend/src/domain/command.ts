@@ -301,6 +301,28 @@ export function videoSourceKey(resultSummary: unknown): string | null {
 }
 
 /**
+ * Reads the redacted edit proxy key (`proxyKey`) from a video job's result summary.
+ */
+export function videoProxyKey(resultSummary: unknown): string | null {
+  if (typeof resultSummary !== "object" || resultSummary === null) {
+    return null;
+  }
+  const proxyKey = (resultSummary as Record<string, unknown>).proxyKey;
+  return typeof proxyKey === "string" && proxyKey.length > 0 ? proxyKey : null;
+}
+
+/**
+ * Reads the original edit proxy key (`originalProxyKey`) from a video job's result summary.
+ */
+export function videoOriginalProxyKey(resultSummary: unknown): string | null {
+  if (typeof resultSummary !== "object" || resultSummary === null) {
+    return null;
+  }
+  const originalProxyKey = (resultSummary as Record<string, unknown>).originalProxyKey;
+  return typeof originalProxyKey === "string" && originalProxyKey.length > 0 ? originalProxyKey : null;
+}
+
+/**
  * Serializes a video-render command to re-render a completed video from its saved tracks file per Contract §2D.
  *
  * Why tracksKey instead of re-running detection: Reuses the original job's tracks.json.gz so users can toggle

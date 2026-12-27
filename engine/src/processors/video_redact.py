@@ -111,6 +111,10 @@ TRACK_BOXES_FILENAME = "tracks.json.gz"
 # Why: the editor maps ms to frames with round(ms * fps / 1000), which is only exact on a CFR stream.
 SOURCE_VIDEO_FILENAME = "source.mp4"
 
+# File names for seek-optimized 720p edit proxies stored next to result.mp4.
+RESULT_PROXY_FILENAME = "proxy.mp4"
+ORIGINAL_PROXY_FILENAME = "original-proxy.mp4"
+
 # Tolerance, in frames, for a frame's timestamp against its index at the nominal rate.
 # Why: within half a frame the editor's round(ms * fps / 1000) and the Engine's frame numbering agree;
 # container timestamp rounding stays far below it.
@@ -146,6 +150,83 @@ def track_boxes_key(output_key: str) -> str:
 def source_video_key(output_key: str) -> str:
     """Build the object key for the CFR source.mp4 copy in the same directory as output_key."""
     return _sibling_key(output_key, SOURCE_VIDEO_FILENAME)
+
+
+def result_proxy_key(output_key: str) -> str:
+    """Build the object key for the redacted edit proxy (proxy.mp4) in the same directory as output_key."""
+    return _sibling_key(output_key, RESULT_PROXY_FILENAME)
+
+
+def original_proxy_key(output_key: str) -> str:
+    """Build the object key for the original edit proxy (original-proxy.mp4) in the same directory as output_key."""
+    return _sibling_key(output_key, ORIGINAL_PROXY_FILENAME)
+
+
+def generate_edit_proxy(input_path: str, output_path: str, ffmpeg_bin: str, fps: float) -> bool:
+    """Encode a seek-optimized 720p H.264 edit proxy (short GOP, zero B-frames, faststart).
+
+    Returns True if FFmpeg exits 0 and writes a non-empty file; otherwise logs a warning
+    and returns False so proxy generation never fails the main job.
+    """
+    gop = max(10, min(15, int(round(fps / 2.0)) or 15))
+    cmd = [
+        resolve_ffmpeg_bin(ffmpeg_bin),
+        "-nostats",
+        "-loglevel", "error",
+        "-y",
+        "-i", input_path,
+        "-vf", "scale=-2:'min(720,ih)'",
+        "-g", str(gop),
+        "-keyint_min", str(gop),
+        "-sc_threshold", "0",
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-tune", "fastdecode",
+        "-bf", "0",
+        "-crf", "28",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "copy",
+        "-map_metadata", "-1",
+        "-movflags", "+faststart",
+        output_path,
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600)
+    except Exception as exc:
+        logger.warning(f"Edit proxy generation failed for {input_path}: {exc}")
+        return False
+
+    if res.returncode != 0:
+        stderr_tail = (res.stderr or "")[-FFMPEG_ERROR_TAIL_CHARS:].strip()
+        logger.warning(f"Edit proxy generation exited with code {res.returncode}: {stderr_tail}")
+        return False
+
+    if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+        logger.warning(f"Edit proxy generation produced empty or missing output: {output_path}")
+        return False
+
+    return True
+
+
+def generate_and_upload_proxy(
+    input_path: str,
+    output_path: str,
+    storage_client: Any,
+    key: str,
+    ffmpeg_bin: str,
+    fps: float,
+) -> Optional[str]:
+    """Generate an edit proxy and upload it to RESULTS_BUCKET; log and return None on any failure."""
+    if not generate_edit_proxy(input_path, output_path, ffmpeg_bin, fps):
+        return None
+    try:
+        with open(output_path, "rb") as f:
+            proxy_bytes = f.read()
+        storage_client.upload_file(RESULTS_BUCKET, key, proxy_bytes, "video/mp4")
+        return key
+    except Exception as exc:
+        logger.warning(f"Edit proxy upload failed for {key}: {exc}")
+        return None
 
 
 def encode_track_boxes(data: Dict[str, Any]) -> bytes:
@@ -1547,17 +1628,20 @@ class VideoRedactProcessor(BaseProcessor):
         # Reference faces are loaded before anything else, as image jobs do.
         # Why: a reference photo with no face fails the job with WHITELIST_REFERENCE_ERROR, and it should do that in
         # seconds instead of after the whole tracking pass (most of a video's processing time).
+        active_storage = storage_client or self.storage_client
         ref_embeddings = []
         whitelist_mgr = None
         if has_face_whitelist:
             whitelist_mgr = self._get_whitelist_manager()
-            active_storage = storage_client or self.storage_client
             ref_embeddings = whitelist_mgr.load_reference_embeddings(
                 faces_specs=face_specs,
                 yolo_model=self._get_model(),
                 class_mapping=self.class_mapping,
                 storage_client=active_storage,
             )
+
+        uploaded_proxy_key: Optional[str] = None
+        uploaded_orig_proxy_key: Optional[str] = None
 
         # Temporary working directory inside /tmp (read-only rootfs compliance)
         with tempfile.TemporaryDirectory(dir=tempfile.gettempdir(), prefix="vid_redact_") as work_dir:
@@ -1627,6 +1711,24 @@ class VideoRedactProcessor(BaseProcessor):
             with open(output_video_path, "rb") as f:
                 output_bytes = f.read()
 
+            if active_storage is not None and output_key:
+                uploaded_proxy_key = generate_and_upload_proxy(
+                    output_video_path,
+                    os.path.join(work_dir, RESULT_PROXY_FILENAME),
+                    active_storage,
+                    result_proxy_key(output_key),
+                    self.ffmpeg_bin,
+                    metadata.fps,
+                )
+                uploaded_orig_proxy_key = generate_and_upload_proxy(
+                    input_video_path,
+                    os.path.join(work_dir, ORIGINAL_PROXY_FILENAME),
+                    active_storage,
+                    original_proxy_key(output_key),
+                    self.ffmpeg_bin,
+                    metadata.fps,
+                )
+
         processing_time_ms = int((time.monotonic() - start_time) * 1000)
 
         result_summary: Dict[str, Any] = {
@@ -1647,12 +1749,15 @@ class VideoRedactProcessor(BaseProcessor):
             "processingTimeMs": processing_time_ms,
         }
 
-        active_storage = storage_client or self.storage_client
         if active_storage is not None and output_key:
             if source_video_bytes is not None:
                 source_key = source_video_key(output_key)
                 active_storage.upload_file(RESULTS_BUCKET, source_key, source_video_bytes, "video/mp4")
                 result_summary["sourceKey"] = source_key
+            if uploaded_proxy_key is not None:
+                result_summary["proxyKey"] = uploaded_proxy_key
+            if uploaded_orig_proxy_key is not None:
+                result_summary["originalProxyKey"] = uploaded_orig_proxy_key
             tracks_key = track_boxes_key(output_key)
             data = encode_track_boxes(track_mgr.to_track_boxes(tracks_summary))
             active_storage.upload_file(RESULTS_BUCKET, tracks_key, data, "application/gzip")
@@ -2093,10 +2198,12 @@ class VideoRedactProcessor(BaseProcessor):
 
         encoder = getattr(self, "video_encoder", "libx264")
         if encoder == "libx264":
+            gop = max(15, int(round(metadata.fps)))
             cmd.extend([
                 "-c:v", "libx264",
                 "-crf", str(crf),
                 "-preset", "fast",
+                "-g", str(gop),
                 "-x264-params", f"rc-lookahead={X264_RC_LOOKAHEAD}",
                 "-pix_fmt", "yuv420p",
             ])
