@@ -19,8 +19,9 @@ Two separate KEDA-scaled deployments (`image-worker` on `IMAGE_JOBS`, `video-wor
 ## Shape
 
 - Entrypoint `engine/src/main.py` (`EngineWorker`, `pool_type` = `image` | `video`; deadlines 300s image / 10800s video; graceful SIGTERM drain 45s < pod 60s).
-- Processors (`engine/src/processors/`): `image_redact.py`, `image_render.py`, `video_redact.py`, `video_render.py`, `face_embedding.py` (YuNet + MobileFaceNet), `plate_ocr.py`, `whitelist.py`, `base.py`.
-- Live models (`engine/models/`): `yolo26n-1280-e5-dashcam-clean.pt` (`fast`), `yolo26s-1280-e5-dashcam-clean.pt` (`max_privacy`), `w600k_mbf.onnx`, `yunet.onnx`.
+- Unified ONNX Runtime (`DEVICE=auto|cpu|gpu`, `-cpu` / `-gpu` Docker image variants): `onnx_runtime.py`, `yolo_onnx.py`, `bytetrack.py`.
+- Processors (`engine/src/processors/`): `image_redact.py`, `image_render.py`, `video_redact.py`, `video_render.py`, `face_embedding.py` (YuNet + MobileFaceNet), `plate_ocr.py`, `whitelist.py`, `onnx_runtime.py`, `yolo_onnx.py`, `bytetrack.py`, `base.py`.
+- Live models (`engine/models/`): `yolo26n-1280-e5-dashcam-clean.onnx` (`fast`), `yolo26s-1280-e5-dashcam-clean.onnx` (`max_privacy`), `w600k_mbf.onnx`, `yunet.onnx`.
 
 Citations: `engine/src/main.py:22-80`, `engine/src/processors/__init__.py`, `infra/app/engine-workers/scaledobjects.yaml`
 

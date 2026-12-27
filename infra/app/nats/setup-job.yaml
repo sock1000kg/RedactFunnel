@@ -16,7 +16,7 @@ spec:
     spec:
       restartPolicy: OnFailure
       nodeSelector:
-        kubernetes.io/hostname: home-server
+        node-role.kubernetes.io/workload: "true"
       containers:
         - name: nats-box
           image: natsio/nats-box:0.20.0

@@ -15,6 +15,8 @@ from typing import List, Optional, Set, Tuple
 import cv2
 import numpy as np
 
+from src.processors.onnx_runtime import is_cuda_active
+
 logger = logging.getLogger(__name__)
 
 STRETCH_FACTOR = 1.3
@@ -51,19 +53,33 @@ class PlateOCRRecognizer:
         self,
         min_confidence: float = DEFAULT_MIN_CONFIDENCE,
         stretch_factor: float = STRETCH_FACTOR,
+        device: Optional[str] = None,
     ):
         self.min_confidence = min_confidence
         self.stretch_factor = stretch_factor
+        self.device = device
         self._rapid = None
         self._init_rapidocr()
 
     def _init_rapidocr(self):
-        """Initialize RapidOCR engine with ONNX Runtime."""
+        """Initialize RapidOCR engine with ONNX Runtime (recognition-only)."""
+        # Let fail-fast RuntimeError propagate when DEVICE=gpu without CUDA.
+        use_cuda = is_cuda_active(self.device)
         try:
             from rapidocr_onnxruntime import RapidOCR
 
-            self._rapid = RapidOCR()
-            logger.info("PlateOCRRecognizer initialized with RapidOCR backend (PP-OCRv4).")
+            self._rapid = RapidOCR(
+                use_det=False,
+                use_cls=False,
+                use_rec=True,
+                det_use_cuda=False,
+                cls_use_cuda=False,
+                rec_use_cuda=use_cuda,
+            )
+            logger.info(
+                "PlateOCRRecognizer initialized with RapidOCR backend (PP-OCRv4, rec_use_cuda=%s).",
+                use_cuda,
+            )
         except Exception as e:
             logger.warning(
                 f"Failed to initialize RapidOCR backend: {e}. OCR will operate in fallback mode."

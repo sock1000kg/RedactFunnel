@@ -21,7 +21,7 @@ existingSecret: imgproc-minio
 
 persistence:
   enabled: true
-  storageClass: local-path
+  existingClaim: imgproc-minio-data
   size: 10Gi
 
 # the chart defaults to a 16Gi memory *request* — unusable on this 12GB node
@@ -33,9 +33,6 @@ resources:
   limits:
     cpu: 500m
     memory: 512Mi
-
-nodeSelector:
-  kubernetes.io/hostname: home-server
 
 # Stop the old pod before starting the new one. The chart default (RollingUpdate, maxSurge 100%) briefly runs two
 # MinIO servers on the same RWO local-path volume (RWO limits nodes, not pods), which can corrupt object metadata.

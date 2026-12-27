@@ -18,7 +18,7 @@ import {
   seedDemoAccount,
   snapshotDemoFromUser,
 } from "../../src/services/demo.service";
-import { readDemoManifest } from "../../src/services/demo-snapshot";
+import { demoSnapshotManifestSchema, readDemoManifest } from "../../src/services/demo-snapshot";
 import { RESULTS_BUCKET, UPLOADS_BUCKET } from "../../src/storage";
 
 describe("Demo config & public credentials", () => {
@@ -497,6 +497,10 @@ describe("demo.service", () => {
               originalFilename: "photo.jpg",
               inputSnapshotKey: "demo-seed/snap-1/batches/batch-1/job-1/photo.jpg",
               outputSnapshotKey: "demo-seed/snap-1/batches/batch-1/job-1/result.jpg",
+              tracksSnapshotKey: null,
+              sourceSnapshotKey: null,
+              proxySnapshotKey: null,
+              originalProxySnapshotKey: null,
               inputFilename: "photo.jpg",
               outputFilename: "result.jpg",
               inputBytes: 100,
@@ -518,6 +522,10 @@ describe("demo.service", () => {
               originalFilename: "photo.jpg",
               inputSnapshotKey: "demo-seed/snap-1/batches/batch-1/job-2/photo2.jpg",
               outputSnapshotKey: "demo-seed/snap-1/batches/batch-1/job-2/result2.jpg",
+              tracksSnapshotKey: null,
+              sourceSnapshotKey: null,
+              proxySnapshotKey: null,
+              originalProxySnapshotKey: null,
               inputFilename: "photo2.jpg",
               outputFilename: "result2.jpg",
               inputBytes: 100,
@@ -614,6 +622,10 @@ describe("demo.service", () => {
               originalFilename: "photo.jpg",
               inputSnapshotKey: "demo-seed/snap-force/batches/batch-1/job-1/photo.jpg",
               outputSnapshotKey: "demo-seed/snap-force/batches/batch-1/job-1/result.jpg",
+              tracksSnapshotKey: null,
+              sourceSnapshotKey: null,
+              proxySnapshotKey: null,
+              originalProxySnapshotKey: null,
               inputFilename: "photo.jpg",
               outputFilename: "result.jpg",
               inputBytes: 100,
@@ -815,6 +827,10 @@ describe("demo.service", () => {
               originalFilename: "photo.jpg",
               inputSnapshotKey: "demo-seed/snap-1/batches/golden-batch/golden-job/photo.jpg",
               outputSnapshotKey: "demo-seed/snap-1/batches/golden-batch/golden-job/result.jpg",
+              tracksSnapshotKey: null,
+              sourceSnapshotKey: null,
+              proxySnapshotKey: null,
+              originalProxySnapshotKey: null,
               inputFilename: "photo.jpg",
               outputFilename: "result.jpg",
               inputBytes: 100,
@@ -942,5 +958,328 @@ describe("demo.service", () => {
       maxWait: 10_000,
       timeout: 60_000,
     });
+  });
+
+  it("snapshots, deduplicates, and restores video tracksKey, sourceKey, proxyKey, and originalProxyKey across edited jobs", async () => {
+    const storage = createMockStorage();
+    const createdAt = new Date("2026-01-01T00:00:00.000Z");
+    const updatedAt = new Date("2026-01-01T00:01:00.000Z");
+
+    const origTracksKey = "src-batch/job-1/tracks.json.gz";
+    const origSourceKey = "src-batch/job-1/source.mp4";
+    const origOriginalProxyKey = "src-batch/job-1/original-proxy.mp4";
+    const origProxyKey1 = "src-batch/job-1/proxy.mp4";
+    const origProxyKey2 = "src-batch/job-2/proxy.mp4";
+
+    storage.existing.add(`${UPLOADS_BUCKET}/src-batch/job-1/input.mp4`);
+    storage.existing.add(`${RESULTS_BUCKET}/src-batch/job-1/result.mp4`);
+    storage.existing.add(`${UPLOADS_BUCKET}/src-batch/job-2/input.mp4`);
+    storage.existing.add(`${RESULTS_BUCKET}/src-batch/job-2/result2.mp4`);
+    storage.existing.add(`${RESULTS_BUCKET}/${origTracksKey}`);
+    storage.existing.add(`${RESULTS_BUCKET}/${origSourceKey}`);
+    storage.existing.add(`${RESULTS_BUCKET}/${origOriginalProxyKey}`);
+    storage.existing.add(`${RESULTS_BUCKET}/${origProxyKey1}`);
+    storage.existing.add(`${RESULTS_BUCKET}/${origProxyKey2}`);
+
+    const snapshotPrisma = {
+      user: { findUnique: vi.fn(async () => ({ id: "src-user", username: "admin" })) },
+      faceList: { findMany: vi.fn(async () => []) },
+      batch: {
+        findMany: vi.fn(async () => [
+          {
+            id: "src-batch",
+            userId: "src-user",
+            name: "Video Batch",
+            config: { style: "blur" },
+            whitelistKeys: [],
+            whitelistNames: {},
+            whitelistDeletedAt: null,
+            startedAt: createdAt,
+            createdAt,
+            jobs: [
+              {
+                id: "job-1",
+                batchId: "src-batch",
+                originalFilename: "clip.mp4",
+                inputKey: "src-batch/job-1/input.mp4",
+                outputKey: "src-batch/job-1/result.mp4",
+                inputBytes: 1000,
+                resultBytes: 900,
+                status: JobStatus.COMPLETED,
+                progress: 100,
+                stage: null,
+                resultSummary: {
+                  tracksKey: origTracksKey,
+                  sourceKey: origSourceKey,
+                  proxyKey: origProxyKey1,
+                  originalProxyKey: origOriginalProxyKey,
+                  facesBlurred: 3,
+                },
+                error: null,
+                whitelistRefs: [],
+                replacesJobId: null,
+                reviewedAt: null,
+                reviewedTrackIds: [],
+                createdAt,
+                updatedAt,
+              },
+              {
+                id: "job-2",
+                batchId: "src-batch",
+                originalFilename: "clip.mp4",
+                inputKey: "src-batch/job-2/input.mp4",
+                outputKey: "src-batch/job-2/result2.mp4",
+                inputBytes: 1000,
+                resultBytes: 950,
+                status: JobStatus.COMPLETED,
+                progress: 100,
+                stage: null,
+                resultSummary: {
+                  tracksKey: origTracksKey,
+                  sourceKey: origSourceKey,
+                  proxyKey: origProxyKey2,
+                  originalProxyKey: origOriginalProxyKey,
+                  facesBlurred: 2,
+                },
+                error: null,
+                whitelistRefs: [],
+                replacesJobId: "job-1",
+                reviewedAt: null,
+                reviewedTrackIds: [],
+                createdAt,
+                updatedAt,
+              },
+            ],
+          },
+        ]),
+      },
+    };
+
+    const summary = await snapshotDemoFromUser(
+      { username: "admin" },
+      {
+        prisma: snapshotPrisma as never,
+        storage: storage as never,
+        config: { DEMO_USER_USERNAME: "demo" },
+        randomUUID: () => "snap-vid-1",
+      },
+    );
+
+    // 4 input/output + 1 tracks.json.gz + 1 source.mp4 + 1 original-proxy.mp4 + 2 proxy.mp4 = 9
+    expect(summary).toEqual({
+      faceLists: 0,
+      batches: 1,
+      jobs: 2,
+      objectsCopied: 9,
+    });
+
+    const tracksCopyCalls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === origTracksKey,
+    );
+    const sourceCopyCalls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === origSourceKey,
+    );
+    const originalProxyCopyCalls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === origOriginalProxyKey,
+    );
+    const proxy1CopyCalls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === origProxyKey1,
+    );
+    const proxy2CopyCalls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === origProxyKey2,
+    );
+    expect(tracksCopyCalls).toHaveLength(1);
+    expect(sourceCopyCalls).toHaveLength(1);
+    expect(originalProxyCopyCalls).toHaveLength(1);
+    expect(proxy1CopyCalls).toHaveLength(1);
+    expect(proxy2CopyCalls).toHaveLength(1);
+
+    const manifestBuf = storage.objects.get(`${UPLOADS_BUCKET}/${DEMO_SEED_MANIFEST_KEY}`);
+    const manifest = JSON.parse(manifestBuf!.toString("utf8")) as DemoSnapshotManifest;
+    const snapTracksKey = "demo-seed/snap-vid-1/batches/src-batch/job-1/tracks.json.gz";
+    const snapSourceKey = "demo-seed/snap-vid-1/batches/src-batch/job-1/source.mp4";
+    const snapOriginalProxyKey = "demo-seed/snap-vid-1/batches/src-batch/job-1/original-proxy.mp4";
+    const snapProxyKey1 = "demo-seed/snap-vid-1/batches/src-batch/job-1/proxy.mp4";
+    const snapProxyKey2 = "demo-seed/snap-vid-1/batches/src-batch/job-2/proxy.mp4";
+    expect(manifest.batches[0].jobs[0].tracksSnapshotKey).toBe(snapTracksKey);
+    expect(manifest.batches[0].jobs[0].sourceSnapshotKey).toBe(snapSourceKey);
+    expect(manifest.batches[0].jobs[0].proxySnapshotKey).toBe(snapProxyKey1);
+    expect(manifest.batches[0].jobs[0].originalProxySnapshotKey).toBe(snapOriginalProxyKey);
+    expect(manifest.batches[0].jobs[1].tracksSnapshotKey).toBe(snapTracksKey);
+    expect(manifest.batches[0].jobs[1].sourceSnapshotKey).toBe(snapSourceKey);
+    expect(manifest.batches[0].jobs[1].proxySnapshotKey).toBe(snapProxyKey2);
+    expect(manifest.batches[0].jobs[1].originalProxySnapshotKey).toBe(snapOriginalProxyKey);
+
+    storage.copyObject.mockClear();
+
+    const txJobCreateMany = vi.fn(async () => {});
+    const seedPrisma = {
+      user: { findUnique: vi.fn(async () => ({ id: "demo-user-id", username: "demo", passwordHash: "hash" })) },
+      batch: { count: vi.fn(async () => 0) },
+      faceList: { count: vi.fn(async () => 0) },
+      $transaction: vi.fn(async (cb: (tx: unknown) => Promise<void>) =>
+        cb({
+          faceList: { createMany: vi.fn() },
+          batch: { createMany: vi.fn() },
+          job: { createMany: txJobCreateMany },
+        }),
+      ),
+    };
+
+    await seedDemoAccount(
+      { strict: true },
+      {
+        prisma: seedPrisma as never,
+        storage: storage as never,
+        config: { DEMO_USER_USERNAME: "demo", DEMO_USER_PASSWORD: "password123" },
+        randomUUID: nextUuid,
+        log: vi.fn(),
+      },
+    );
+
+    const restoreTracksCalls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === snapTracksKey,
+    );
+    const restoreSourceCalls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === snapSourceKey,
+    );
+    const restoreOriginalProxyCalls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === snapOriginalProxyKey,
+    );
+    const restoreProxy1Calls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === snapProxyKey1,
+    );
+    const restoreProxy2Calls = storage.copyObject.mock.calls.filter(
+      ([bucket, src]) => bucket === RESULTS_BUCKET && src === snapProxyKey2,
+    );
+    expect(restoreTracksCalls).toHaveLength(1);
+    expect(restoreSourceCalls).toHaveLength(1);
+    expect(restoreOriginalProxyCalls).toHaveLength(1);
+    expect(restoreProxy1Calls).toHaveLength(1);
+    expect(restoreProxy2Calls).toHaveLength(1);
+
+    const expectedTracksKey =
+      "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/tracks.json.gz";
+    const expectedSourceKey = "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/source.mp4";
+    const expectedOriginalProxyKey =
+      "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/original-proxy.mp4";
+    const expectedProxyKey1 = "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/proxy.mp4";
+    const expectedProxyKey2 = "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000003/proxy.mp4";
+    expect(restoreTracksCalls[0][2]).toBe(expectedTracksKey);
+    expect(restoreSourceCalls[0][2]).toBe(expectedSourceKey);
+    expect(restoreOriginalProxyCalls[0][2]).toBe(expectedOriginalProxyKey);
+    expect(restoreProxy1Calls[0][2]).toBe(expectedProxyKey1);
+    expect(restoreProxy2Calls[0][2]).toBe(expectedProxyKey2);
+
+    const createdJobs = txJobCreateMany.mock.calls[0][0].data;
+    expect(createdJobs).toHaveLength(2);
+    expect(createdJobs[0].resultSummary).toEqual({
+      tracksKey: expectedTracksKey,
+      sourceKey: expectedSourceKey,
+      proxyKey: expectedProxyKey1,
+      originalProxyKey: expectedOriginalProxyKey,
+      facesBlurred: 3,
+    });
+    expect(createdJobs[1].resultSummary).toEqual({
+      tracksKey: expectedTracksKey,
+      sourceKey: expectedSourceKey,
+      proxyKey: expectedProxyKey2,
+      originalProxyKey: expectedOriginalProxyKey,
+      facesBlurred: 2,
+    });
+  });
+
+  it("parses legacy v1 manifests without artifact snapshot keys and strips dangling keys on seed", async () => {
+    const legacyRawManifest = {
+      version: 1,
+      snapshotId: "legacy-snap",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      faceLists: [],
+      batches: [
+        {
+          sourceBatchId: "old-batch",
+          name: "Legacy Video Batch",
+          config: { style: "blur" },
+          whitelistKeys: [],
+          whitelistNames: {},
+          whitelistDeletedAt: null,
+          startedAt: "2026-01-01T00:00:00.000Z",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          jobs: [
+            {
+              sourceJobId: "old-job",
+              originalFilename: "clip.mp4",
+              inputSnapshotKey: "demo-seed/legacy-snap/batches/old-batch/old-job/input.mp4",
+              outputSnapshotKey: "demo-seed/legacy-snap/batches/old-batch/old-job/result.mp4",
+              inputFilename: "input.mp4",
+              outputFilename: "result.mp4",
+              inputBytes: 1000,
+              resultBytes: 900,
+              status: JobStatus.COMPLETED,
+              progress: 100,
+              stage: null,
+              resultSummary: {
+                tracksKey: "dead-batch/dead-job/tracks.json.gz",
+                sourceKey: "dead-batch/dead-job/source.mp4",
+                proxyKey: "dead-batch/dead-job/proxy.mp4",
+                originalProxyKey: "dead-batch/dead-job/original-proxy.mp4",
+                facesBlurred: 4,
+              },
+              error: null,
+              whitelistRefs: [],
+              replacesSourceJobId: null,
+              reviewedAt: null,
+              reviewedTrackIds: [],
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+
+    const parsed = demoSnapshotManifestSchema.parse(legacyRawManifest);
+    expect(parsed.batches[0].jobs[0].tracksSnapshotKey).toBeNull();
+    expect(parsed.batches[0].jobs[0].sourceSnapshotKey).toBeNull();
+    expect(parsed.batches[0].jobs[0].proxySnapshotKey).toBeNull();
+    expect(parsed.batches[0].jobs[0].originalProxySnapshotKey).toBeNull();
+
+    const storage = createMockStorage();
+    storage.existing.add(`${UPLOADS_BUCKET}/demo-seed/legacy-snap/batches/old-batch/old-job/input.mp4`);
+    storage.existing.add(`${RESULTS_BUCKET}/demo-seed/legacy-snap/batches/old-batch/old-job/result.mp4`);
+    await storage.putObject(UPLOADS_BUCKET, DEMO_SEED_MANIFEST_KEY, JSON.stringify(legacyRawManifest));
+
+    const txJobCreateMany = vi.fn(async () => {});
+    const seedPrisma = {
+      user: { findUnique: vi.fn(async () => ({ id: "demo-user-id", username: "demo", passwordHash: "hash" })) },
+      batch: { count: vi.fn(async () => 0) },
+      faceList: { count: vi.fn(async () => 0) },
+      $transaction: vi.fn(async (cb: (tx: unknown) => Promise<void>) =>
+        cb({
+          faceList: { createMany: vi.fn() },
+          batch: { createMany: vi.fn() },
+          job: { createMany: txJobCreateMany },
+        }),
+      ),
+    };
+
+    await seedDemoAccount(
+      { strict: true },
+      {
+        prisma: seedPrisma as never,
+        storage: storage as never,
+        config: { DEMO_USER_USERNAME: "demo", DEMO_USER_PASSWORD: "password123" },
+        randomUUID: nextUuid,
+        log: vi.fn(),
+      },
+    );
+
+    const createdJobs = txJobCreateMany.mock.calls[0][0].data;
+    expect(createdJobs).toHaveLength(1);
+    expect(createdJobs[0].resultSummary).toEqual({ facesBlurred: 4 });
+    expect("tracksKey" in createdJobs[0].resultSummary).toBe(false);
+    expect("sourceKey" in createdJobs[0].resultSummary).toBe(false);
+    expect("proxyKey" in createdJobs[0].resultSummary).toBe(false);
+    expect("originalProxyKey" in createdJobs[0].resultSummary).toBe(false);
   });
 });

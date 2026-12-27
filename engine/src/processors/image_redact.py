@@ -15,6 +15,7 @@ from .base import (
     DEFAULT_REVIEW_THRESHOLD,
     DEFAULT_REDACTION_STRENGTHS,
     apply_redaction_style,
+    redaction_shape_for_label,
     describe_image_error,
     get_detection_mode_config,
     resolve_model_path,
@@ -54,7 +55,7 @@ class ImageRedactProcessor(BaseProcessor):
 
     def __init__(
         self,
-        model_name: str = "yolo26n-1280-e5-dashcam-clean.pt",
+        model_name: str = "yolo26n-1280-e5-dashcam-clean.onnx",
         face_embedding_model: str = "w600k_mbf.onnx",
         class_mapping: Optional[Dict[str, str]] = None,
         imgsz: int = 1280,
@@ -101,7 +102,7 @@ class ImageRedactProcessor(BaseProcessor):
         if getattr(self, "current_model_path", None) == target_path and hasattr(self, "model") and self.model is not None:
             return  # Cache hit: exact same model weights already loaded
 
-        from ultralytics import YOLO
+        from .yolo_onnx import OnnxYoloDetector
         import gc
 
         logger.info(
@@ -113,15 +114,9 @@ class ImageRedactProcessor(BaseProcessor):
             del self.model
             self.model = None
             gc.collect()
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except ImportError:
-                pass
 
         # 2. Load new model instance
-        self.model = YOLO(target_path)
+        self.model = OnnxYoloDetector(target_path)
         self.current_model_name = target_model_name
         self.current_model_path = target_path
         self.model_tag = os.path.splitext(os.path.basename(target_path))[0]
@@ -148,9 +143,14 @@ class ImageRedactProcessor(BaseProcessor):
         return self.plate_whitelist_manager
 
     @staticmethod
-    def _apply_redaction_style(roi: np.ndarray, style: str, strength: Optional[int] = None) -> np.ndarray:
+    def _apply_redaction_style(
+        roi: np.ndarray,
+        style: str,
+        strength: Optional[int] = None,
+        shape: str = "rect",
+    ) -> np.ndarray:
         """Apply blur, pixelate, or blackout to a single region of interest."""
-        return apply_redaction_style(roi, style, strength)
+        return apply_redaction_style(roi, style, strength, shape=shape)
 
     def process(
         self,
@@ -384,7 +384,9 @@ class ImageRedactProcessor(BaseProcessor):
 
             if px2 > px1 and py2 > py1:
                 roi = img_bgr[py1:py2, px1:px2]
-                img_bgr[py1:py2, px1:px2] = self._apply_redaction_style(roi, style, strength)
+                img_bgr[py1:py2, px1:px2] = self._apply_redaction_style(
+                    roi, style, strength, shape=redaction_shape_for_label(det.get("label"))
+                )
 
         # 6. Encode output image according to quality preset and strip EXIF
         output_cfg = params.get("output", {}) if params else {}

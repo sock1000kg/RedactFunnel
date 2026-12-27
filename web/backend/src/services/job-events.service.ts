@@ -6,7 +6,7 @@ import { gunzipSync } from "node:zlib";
 import { clearJobReplacesJobId, deleteJob, getBatch, getJob, updateJobState } from "../repositories/job.repository";
 import { RESULTS_BUCKET, storage, UPLOADS_BUCKET } from "../storage";
 import { JobStatus } from "../generated/prisma/client";
-import { calculateNextJobState, JobState } from "../domain";
+import { calculateNextJobState, JobState, videoProxyKey } from "../domain";
 import { ValidatedJobEvent } from "../dto";
 
 /**
@@ -209,6 +209,15 @@ export async function applyJobEvent(event: ValidatedJobEvent): Promise<void> {
         await storage.deleteObject(RESULTS_BUCKET, oldJob.outputKey);
       } catch (err) {
         console.error(`Failed to delete old result object ${oldJob.outputKey}`, err);
+      }
+      const oldProxyKey = videoProxyKey(oldJob.resultSummary);
+      const newProxyKey = videoProxyKey(finalSummary);
+      if (oldProxyKey && oldProxyKey !== newProxyKey) {
+        try {
+          await storage.deleteObject(RESULTS_BUCKET, oldProxyKey);
+        } catch (err) {
+          console.error(`Failed to delete old proxy object ${oldProxyKey}`, err);
+        }
       }
       try {
         await storage.deleteObject(UPLOADS_BUCKET, oldJob.inputKey);

@@ -385,8 +385,8 @@ The accuracy benchmark (precision/recall/AP, privacy recall, review warnings) mo
 Any model in `engine/models/` runs on either cluster without rebuilding the engine: the engine image contains every file
 in `engine/models/`, `local-cluster/up.sh` also mounts the local folder read-only over the laptop workers' `/app/models`
 (for a model not in an image yet), and `run.sh --model <file>` points the detection mode's setting at it for the run
-(then restores it). To run a model that is not picked yet, copy its `best.pt` into `engine/models/` first (laptop only, until
-it is in an engine image). `run.sh` checks every job's `resultSummary.model`, because the engine silently falls back to its
+(then restores it). To run a model that is not picked yet, export it to `.onnx` via `engine/training/detection/export_onnx.py`
+and copy it into `engine/models/` first (laptop only, until it is in an engine image). `run.sh` checks every job's `resultSummary.model`, because the engine silently falls back to its
 default model when the file is missing.
 
 All commands from the repo root.

@@ -17,5 +17,6 @@ generatorOptions:
   disableNameSuffixHash: true
 
 resources:
+  - storage.yaml
   - setup-job.yaml
   - route.yaml

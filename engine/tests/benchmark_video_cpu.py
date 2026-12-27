@@ -22,18 +22,17 @@ Every clip is cut from a real video with ffmpeg (default: the local, git-ignored
 training/datasets/whitelist-videos/plate/video/test1.mp4, street traffic with plates and people).
 
 Usage:
-  python tests/benchmark_video_cpu.py [--clip VIDEO] [--start S] [--seconds N]
+  python tests/benchmark_video_cpu.py [--clip VIDEO] [--start S] [--seconds N] [--output PATH]
 """
 import os
+import resource
 import sys
 import time
 import platform
 import tempfile
 import subprocess
-import psutil
 import numpy as np
 import cv2
-import torch
 
 if sys.platform == "win32":
     try:
@@ -44,6 +43,7 @@ if sys.platform == "win32":
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from src.processors.onnx_runtime import resolve_providers
 from src.processors.video_redact import (
     FACE_ARCFACE_CANDIDATES,
     VideoRedactProcessor,
@@ -55,33 +55,90 @@ from src.processors.plate_ocr import (
 )
 
 
-
 def _device() -> str:
     try:
-        import torch
-        return f"GPU {torch.cuda.get_device_name(0)}" if torch.cuda.is_available() else "CPU"
-    except ImportError:
+        providers = resolve_providers()
+    except Exception:
         return "CPU"
+    if "CUDAExecutionProvider" not in providers:
+        return "CPU"
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode == 0:
+            name = res.stdout.decode("utf-8", errors="ignore").strip().splitlines()
+            if name and name[0].strip():
+                return f"GPU {name[0].strip()}"
+    except Exception:
+        pass
+    return "GPU CUDA GPU"
 
 
 DEVICE = _device()
 
+
 def get_process_ram_mb() -> float:
     """Return Resident Set Size (RSS) memory of current process in MB."""
-    process = psutil.Process(os.getpid())
-    return process.memory_info().rss / (1024.0 * 1024.0)
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        pass
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+
+
+def _get_physical_cores() -> int:
+    try:
+        pairs = set()
+        phys_id = None
+        with open("/proc/cpuinfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("physical id"):
+                    phys_id = line.split(":", 1)[1].strip()
+                elif line.startswith("core id"):
+                    core_id = line.split(":", 1)[1].strip()
+                    pairs.add((phys_id, core_id))
+        if pairs:
+            return len(pairs)
+    except OSError:
+        pass
+    return os.cpu_count() or 2
+
+
+def _get_total_ram_gb() -> float:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    kb = int(line.split()[1])
+                    return round(kb / (1024.0 * 1024.0), 2)
+    except OSError:
+        pass
+    return 0.0
 
 
 def get_hardware_info() -> dict:
     """Retrieve hardware and runtime environment metadata."""
+    try:
+        providers = resolve_providers()
+    except Exception:
+        providers = ["CPUExecutionProvider"]
+
     info = {
         "os": f"{platform.system()} {platform.release()} ({platform.architecture()[0]})",
         "cpu": platform.processor() or "x86_64 Compatible",
-        "cores_physical": psutil.cpu_count(logical=False) or 2,
-        "cores_logical": psutil.cpu_count(logical=True) or 4,
-        "ram_total_gb": round(psutil.virtual_memory().total / (1024.0**3), 2),
+        "cores_physical": _get_physical_cores(),
+        "cores_logical": os.cpu_count() or 4,
+        "ram_total_gb": _get_total_ram_gb(),
         "python": platform.python_version(),
-        "torch": torch.__version__,
+        "providers": ", ".join(providers),
         "opencv": cv2.__version__,
     }
 
@@ -144,7 +201,7 @@ def benchmark_pipeline_breakdown(processor: VideoRedactProcessor, clip: str, sta
     results["decode_fps"] = round(1000.0 / per_frame_decode, 1)
     print(f"  1. Frame Decode (720p): {per_frame_decode:.2f} ms/frame ({results['decode_fps']} FPS)")
 
-    # 2. YOLOv8 Inference on CPU
+    # 2. YOLO ONNX Inference (OnnxYoloDetector)
     model = processor._get_model()
     test_frame = frames[len(frames) // 2]
     # Warmup
@@ -288,9 +345,9 @@ STAGES = [
 
 
 def _wrap_stages():
-    """Time the processor's own stages during a real run by wrapping its methods (and Ultralytics' predict)."""
+    """Time the processor's own stages during a real run by wrapping its methods (and OnnxYoloDetector.predict)."""
     from collections import defaultdict
-    from ultralytics.engine.model import Model
+    from src.processors.yolo_onnx import OnnxYoloDetector
 
     t, n = defaultdict(float), defaultdict(int)
 
@@ -308,7 +365,7 @@ def _wrap_stages():
 
         setattr(owner, name, staticmethod(timed) if static else timed)
 
-    wrap(Model, "predict", "yolo")
+    wrap(OnnxYoloDetector, "predict", "yolo")
     wrap(VideoRedactProcessor, "_track_pass", "track_pass")
     wrap(VideoRedactProcessor, "_tracked_and_untracked", "bytetrack", static=True)
     wrap(VideoRedactProcessor, "_evaluate_face_whitelist", "face_whitelist")
@@ -435,18 +492,17 @@ def generate_markdown_report(hw_info: dict, breakdown: dict, strategy: dict, e2e
     md.append(f"| **Số nhân / Số luồng** | {hw_info['cores_physical']} Cores / {hw_info['cores_logical']} Threads |")
     md.append(f"| **Bộ nhớ RAM vật lý** | {hw_info['ram_total_gb']} GB |")
     md.append(f"| **Python Runtime** | {hw_info['python']} |")
-    md.append(f"| **PyTorch (CPU)** | {hw_info['torch']} |")
-    md.append(f"| **ONNX Runtime (CPU)** | {hw_info['onnxruntime']} |")
+    md.append(f"| **ONNX Runtime** | {hw_info['onnxruntime']} ({hw_info['providers']}) |")
     md.append(f"| **OpenCV / FFmpeg** | {hw_info['opencv']} / {hw_info['ffmpeg']} |")
 
     md.append("\n## 2. Đo lường Chi tiết Từng Công đoạn (Pipeline Breakdown)")
     md.append("| Công đoạn Pipeline | Độ trễ (Latency) | Thông lượng (Throughput) | Ghi chú kỹ thuật |")
     md.append("|---|---|---|---|")
     md.append(f"| **1. Video Frame Decode** | {breakdown['decode_ms_per_frame']} ms/frame | {breakdown['decode_fps']} FPS | OpenCV VideoCapture, 720p cut of {breakdown['clip']} |")
-    md.append(f"| **2. {breakdown['yolo_model']} Object Detection** | {breakdown['yolo_inference_ms']} ms/frame | {breakdown['yolo_fps']} FPS | PyTorch {DEVICE}, imgsz={breakdown['yolo_imgsz']} |")
+    md.append(f"| **2. {breakdown['yolo_model']} Object Detection** | {breakdown['yolo_inference_ms']} ms/frame | {breakdown['yolo_fps']} FPS | ONNX Runtime ({DEVICE}), imgsz={breakdown['yolo_imgsz']} |")
     md.append(f"| **3. ByteTrack + Interpolation** | {breakdown['bytetrack_per_frame_ms']} ms/frame | ~{round(1000/breakdown['bytetrack_per_frame_ms'])} FPS | Đo trong lần chạy thật 720p (Phase C) |")
-    md.append(f"| **4. ArcFace Face Embedding** | {breakdown['arcface_embedding_ms']} ms/mặt | {breakdown['arcface_faces_per_sec']} faces/s | MobileFaceNet 512-d ONNX Runtime CPU, {breakdown['real_face_crops']} crop mặt thật |")
-    md.append(f"| **5. License Plate OCR** | {breakdown['plate_preprocess_ms']} ms/biển | ~{round(1000/breakdown['plate_preprocess_ms'])} plates/s | RapidOCR (recognition), ONNX Runtime CPU, {breakdown['real_plate_crops']} crop biển thật |")
+    md.append(f"| **4. ArcFace Face Embedding** | {breakdown['arcface_embedding_ms']} ms/mặt | {breakdown['arcface_faces_per_sec']} faces/s | MobileFaceNet 512-d ONNX Runtime ({DEVICE}), {breakdown['real_face_crops']} crop mặt thật |")
+    md.append(f"| **5. License Plate OCR** | {breakdown['plate_preprocess_ms']} ms/biển | ~{round(1000/breakdown['plate_preprocess_ms'])} plates/s | RapidOCR (recognition), ONNX Runtime ({DEVICE}), {breakdown['real_plate_crops']} crop biển thật |")
     md.append(f"| **6. Plate String Normalization** | {breakdown['plate_norm_us']} µs/biển | > 500,000 ops/s | Regex alphanumeric matching |")
     md.append(f"| **7. Gaussian Blur Render** | {breakdown['render_blur_ms']} ms/ROI | ~{round(1000/breakdown['render_blur_ms'])} ROIs/s | 200x200 px, strength=25 |")
     md.append(f"| **8. Pixelate Render** | {breakdown['render_pixelate_ms']} ms/ROI | ~{round(1000/breakdown['render_pixelate_ms'])} ROIs/s | 200x200 px, strength=12 |")
@@ -494,21 +550,23 @@ def generate_markdown_report(hw_info: dict, breakdown: dict, strategy: dict, e2e
 def main():
     import argparse
 
+    default_report = os.path.join(os.path.dirname(__file__), "..", "docs", "benchmark_cpu_results.md")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--clip", default=DEFAULT_CLIP, help="real video to cut the test clips from (default: %(default)s)")
     ap.add_argument("--start", type=float, default=0.0, help="cut start, seconds")
     ap.add_argument("--seconds", type=float, default=10.0, help="cut length, seconds")
+    ap.add_argument("--output", default=default_report, help="output Markdown report path (default: %(default)s)")
     args = ap.parse_args()
     if not os.path.exists(args.clip):
         sys.exit(f"Clip not found: {args.clip} (pass --clip <video>)")
 
     print("==================================================")
-    print("🚀 BẮT ĐẦU ĐO ĐẠC HIỆU NĂNG CPU VIDEO REDACT (GIAI ĐOẠN 6)")
+    print(f"🚀 BẮT ĐẦU ĐO ĐẠC HIỆU NĂNG VIDEO REDACT ({DEVICE})")
     print("==================================================")
 
     hw_info = get_hardware_info()
     print(f"[*] Phần cứng: {hw_info['cpu']} ({hw_info['cores_physical']}C/{hw_info['cores_logical']}T) | RAM: {hw_info['ram_total_gb']} GB")
-    print(f"[*] Môi trường: PyTorch {hw_info['torch']}, ONNX Runtime {hw_info['onnxruntime']}, OpenCV {hw_info['opencv']}")
+    print(f"[*] Môi trường: ONNX Runtime {hw_info['onnxruntime']} ({hw_info['providers']}), OpenCV {hw_info['opencv']}")
 
     processor = VideoRedactProcessor(ffmpeg_bin="ffmpeg")
 
@@ -527,7 +585,10 @@ def main():
     # Phase D: Synthesize Report
     report_md = generate_markdown_report(hw_info, breakdown, strategy, e2e_results)
 
-    report_path = os.path.join(os.path.dirname(__file__), "..", "docs", "benchmark_cpu_results.md")
+    report_path = args.output
+    report_dir = os.path.dirname(os.path.abspath(report_path))
+    if report_dir:
+        os.makedirs(report_dir, exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(report_md)
 

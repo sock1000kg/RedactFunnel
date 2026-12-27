@@ -69,11 +69,27 @@ jobs:
           cache-to: type=gha,mode=max,scope=web
 
   engine:
-    name: engine
+    name: engine (${{ matrix.runtime }})
     runs-on: ubuntu-latest
     environment: dockerhub
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runtime: cpu
+            cache_scope: engine-cpu
+            tags: |
+              socknot1000kg/imgproc-engine:${{ github.sha }}-cpu
+              socknot1000kg/imgproc-engine:main-cpu
+              socknot1000kg/imgproc-engine:${{ github.sha }}
+              socknot1000kg/imgproc-engine:main
+          - runtime: gpu
+            cache_scope: engine-gpu
+            tags: |
+              socknot1000kg/imgproc-engine:${{ github.sha }}-gpu
+              socknot1000kg/imgproc-engine:main-gpu
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -106,7 +122,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push engine image
+      - name: Build and push engine image (${{ matrix.runtime }})
         if: github.event_name == 'workflow_dispatch' || steps.filter.outputs.changed == 'true'
         uses: docker/build-push-action@v6
         with:
@@ -114,8 +130,8 @@ jobs:
           file: engine/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: |
-            socknot1000kg/imgproc-engine:${{ github.sha }}
-            socknot1000kg/imgproc-engine:main
-          cache-from: type=gha,scope=engine
-          cache-to: type=gha,mode=max,scope=engine
+          build-args: |
+            RUNTIME=${{ matrix.runtime }}
+          tags: ${{ matrix.tags }}
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}

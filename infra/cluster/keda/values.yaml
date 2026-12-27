@@ -3,13 +3,13 @@
 # pinned to home-server with a small memory limit.
 operator:
   nodeSelector:
-    kubernetes.io/hostname: home-server
+    node-role.kubernetes.io/workload: "true"
 metricsServer:
   nodeSelector:
-    kubernetes.io/hostname: home-server
+    node-role.kubernetes.io/workload: "true"
 webhooks:
   nodeSelector:
-    kubernetes.io/hostname: home-server
+    node-role.kubernetes.io/workload: "true"
 
 resources:
   operator:

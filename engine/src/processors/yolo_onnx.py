@@ -1,0 +1,310 @@
+"""Pure ONNX Runtime YOLO object detector compatible with RedactFunnel processors.
+
+Supports both:
+- End-to-end NMS-free YOLO26 ONNX exports with output shape ``(1, max_det, 6)``
+  formatted as ``[x1, y1, x2, y2, conf, cls]`` in letterboxed pixel coordinates.
+- Raw Ultralytics ONNX exports with output shape ``(1, 4 + nc, num_preds)`` or
+  ``(1, num_preds, 4 + nc)`` requiring confidence filtering and class-aware NMS.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+import logging
+from typing import Iterator, Optional, Union
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from .onnx_runtime import create_session
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CLASS_NAMES: dict[int, str] = {
+    0: "Human face",
+    1: "Vehicle registration plate",
+}
+_LETTERBOX_PAD_VALUE = (114, 114, 114)
+_NMS_CLASS_OFFSET = 7680.0
+
+
+class DetectionBox:
+    """Lightweight single-box view matching Ultralytics ``box.xyxy/conf/cls`` access."""
+
+    def __init__(self, xyxy: np.ndarray, conf: float, cls_id: float) -> None:
+        self.xyxy = np.asarray(xyxy, dtype=np.float32).reshape(1, 4)
+        self.conf = np.asarray([conf], dtype=np.float32)
+        self.cls = np.asarray([cls_id], dtype=np.float32)
+
+
+class DetectionBoxes:
+    """Collection of detected bounding boxes backed by numpy arrays."""
+
+    def __init__(
+        self,
+        xyxy: np.ndarray,
+        conf: np.ndarray,
+        cls: np.ndarray,
+    ) -> None:
+        self.xyxy = np.asarray(xyxy, dtype=np.float32).reshape(-1, 4)
+        self.conf = np.asarray(conf, dtype=np.float32).reshape(-1)
+        self.cls = np.asarray(cls, dtype=np.float32).reshape(-1)
+
+    @property
+    def xywh(self) -> np.ndarray:
+        """Return ``(N, 4)`` boxes formatted as ``[cx, cy, w, h]``."""
+        if len(self.xyxy) == 0:
+            return np.empty((0, 4), dtype=np.float32)
+        x1 = self.xyxy[:, 0]
+        y1 = self.xyxy[:, 1]
+        x2 = self.xyxy[:, 2]
+        y2 = self.xyxy[:, 3]
+        w = x2 - x1
+        h = y2 - y1
+        cx = x1 + w * 0.5
+        cy = y1 + h * 0.5
+        return np.stack([cx, cy, w, h], axis=1).astype(np.float32)
+
+    def __len__(self) -> int:
+        return len(self.conf)
+
+    def __iter__(self) -> Iterator[DetectionBox]:
+        for i in range(len(self.conf)):
+            yield DetectionBox(self.xyxy[i], float(self.conf[i]), float(self.cls[i]))
+
+    def cpu(self) -> DetectionBoxes:
+        return self
+
+    def numpy(self) -> DetectionBoxes:
+        return self
+
+    @classmethod
+    def empty(cls) -> DetectionBoxes:
+        """Return an empty :class:`DetectionBoxes` collection."""
+        return cls(
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+        )
+
+    @classmethod
+    def from_array(cls, rows: np.ndarray) -> DetectionBoxes:
+        """Construct from an ``(N, 6)`` array of ``[x1, y1, x2, y2, conf, cls]``."""
+        arr = np.asarray(rows, dtype=np.float32).reshape(-1, 6)
+        if len(arr) == 0:
+            return cls.empty()
+        return cls(arr[:, :4], arr[:, 4], arr[:, 5])
+
+
+@dataclass
+class DetectionResult:
+    """Single-image inference result wrapping :class:`DetectionBoxes`."""
+
+    boxes: DetectionBoxes
+
+
+def _to_rgb_uint8(source: Union[Image.Image, np.ndarray]) -> np.ndarray:
+    if isinstance(source, Image.Image):
+        img = source if source.mode == "RGB" else source.convert("RGB")
+        return np.asarray(img, dtype=np.uint8)
+    if isinstance(source, np.ndarray):
+        if source.ndim == 2:
+            return cv2.cvtColor(source, cv2.COLOR_GRAY2RGB)
+        if source.ndim == 3 and source.shape[2] == 4:
+            return cv2.cvtColor(source, cv2.COLOR_BGRA2RGB)
+        return cv2.cvtColor(source, cv2.COLOR_BGR2RGB)
+    raise TypeError(f"Unsupported source type: {type(source).__name__}")
+
+
+def _letterbox(
+    img_rgb: np.ndarray,
+    new_shape: tuple[int, int],
+    stride: int = 32,
+) -> tuple[np.ndarray, float, float, float]:
+    """Resize and pad ``img_rgb`` matching Ultralytics ``LetterBox(auto=True, stride=32)``."""
+    h, w = img_rgb.shape[:2]
+    target_h, target_w = new_shape
+    r = min(target_h / h, target_w / w)
+    new_unpad_w = int(round(w * r))
+    new_unpad_h = int(round(h * r))
+    dw = float((target_w - new_unpad_w) % stride) * 0.5
+    dh = float((target_h - new_unpad_h) % stride) * 0.5
+
+    if (w, h) != (new_unpad_w, new_unpad_h):
+        resized = cv2.resize(img_rgb, (new_unpad_w, new_unpad_h), interpolation=cv2.INTER_LINEAR)
+    else:
+        resized = img_rgb
+
+    top = int(round(dh - 0.1))
+    bottom = int(round(dh + 0.1))
+    left = int(round(dw - 0.1))
+    right = int(round(dw + 0.1))
+    padded = cv2.copyMakeBorder(
+        resized,
+        top,
+        bottom,
+        left,
+        right,
+        cv2.BORDER_CONSTANT,
+        value=_LETTERBOX_PAD_VALUE,
+    )
+    return padded, r, dw, dh
+
+
+def _parse_names_metadata(raw: Optional[str]) -> dict[int, str]:
+    if not raw:
+        return dict(DEFAULT_CLASS_NAMES)
+    try:
+        parsed = ast.literal_eval(raw)
+        if isinstance(parsed, dict):
+            return {int(k): str(v) for k, v in parsed.items()}
+    except Exception:
+        logger.warning("Failed to parse ONNX 'names' metadata (%r); using defaults.", raw)
+    return dict(DEFAULT_CLASS_NAMES)
+
+
+def _unletterbox_and_clip(
+    xyxy: np.ndarray,
+    r: float,
+    pad_w: float,
+    pad_h: float,
+    orig_w: int,
+    orig_h: int,
+) -> np.ndarray:
+    out = xyxy.astype(np.float32, copy=True)
+    out[:, [0, 2]] = np.clip((out[:, [0, 2]] - pad_w) / r, 0.0, float(orig_w))
+    out[:, [1, 3]] = np.clip((out[:, [1, 3]] - pad_h) / r, 0.0, float(orig_h))
+    return out
+
+
+class OnnxYoloDetector:
+    """ONNX Runtime YOLO detector with dynamic input sizing."""
+
+    def __init__(self, model_path: str, device: Optional[str] = None) -> None:
+        self.model_path = model_path
+        self.session = create_session(model_path, device=device)
+        self.input_name = self.session.get_inputs()[0].name
+        meta_map = self.session.get_modelmeta().custom_metadata_map or {}
+        self.names: dict[int, str] = _parse_names_metadata(meta_map.get("names"))
+
+    def predict(
+        self,
+        source: Union[Image.Image, np.ndarray],
+        conf: float = 0.25,
+        imgsz: int = 1280,
+        iou: float = 0.7,
+        verbose: bool = False,
+    ) -> list[DetectionResult]:
+        del verbose  # Kept for drop-in compatibility with Ultralytics .predict() callers.
+        img_rgb = _to_rgb_uint8(source)
+        orig_h, orig_w = img_rgb.shape[:2]
+
+        padded, r, pad_w, pad_h = _letterbox(img_rgb, (imgsz, imgsz), stride=32)
+        blob = np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32) / 255.0
+        raw = self.session.run(None, {self.input_name: blob})[0]
+
+        if raw.ndim == 3 and raw.shape[0] == 1:
+            preds = raw[0]
+        elif raw.ndim == 2:
+            preds = raw
+        else:
+            raise ValueError(f"Unexpected YOLO ONNX output shape: {raw.shape}")
+
+        num_classes = len(self.names)
+        if preds.ndim == 2 and preds.shape[1] == 6 and (
+            num_classes != 2 or self._looks_like_end2end(preds)
+        ):
+            boxes = self._decode_end2end(preds, conf, r, pad_w, pad_h, orig_w, orig_h)
+        else:
+            boxes = self._decode_raw(preds, raw.shape, num_classes, conf, iou, r, pad_w, pad_h, orig_w, orig_h)
+        return [DetectionResult(boxes=boxes)]
+
+    @staticmethod
+    def _decode_end2end(
+        preds: np.ndarray,
+        conf: float,
+        r: float,
+        pad_w: float,
+        pad_h: float,
+        orig_w: int,
+        orig_h: int,
+    ) -> DetectionBoxes:
+        """Decode end-to-end NMS-free YOLO26 output ``(N, 6)`` = ``[x1, y1, x2, y2, conf, cls]``."""
+        kept = preds[preds[:, 4] >= conf]
+        if len(kept) == 0:
+            return DetectionBoxes.empty()
+        xyxy = _unletterbox_and_clip(kept[:, :4], r, pad_w, pad_h, orig_w, orig_h)
+        return DetectionBoxes(
+            xyxy,
+            kept[:, 4].astype(np.float32),
+            kept[:, 5].astype(np.float32),
+        )
+
+    @staticmethod
+    def _decode_raw(
+        preds: np.ndarray,
+        raw_shape: tuple[int, ...],
+        num_classes: int,
+        conf: float,
+        iou: float,
+        r: float,
+        pad_w: float,
+        pad_h: float,
+        orig_w: int,
+        orig_h: int,
+    ) -> DetectionBoxes:
+        """Decode raw Ultralytics output ``(4 + nc, N)`` or ``(N, 4 + nc)`` with class-aware NMS."""
+        expected_cols = 4 + num_classes
+        if preds.shape[0] == expected_cols and preds.shape[1] != expected_cols:
+            preds = preds.T
+        elif preds.shape[0] < preds.shape[1] and preds.shape[1] != expected_cols:
+            preds = preds.T
+
+        if preds.shape[1] < 5:
+            raise ValueError(f"Unexpected YOLO ONNX prediction tensor shape: {raw_shape}")
+
+        cx, cy, w, h = preds[:, 0], preds[:, 1], preds[:, 2], preds[:, 3]
+        scores_all = preds[:, 4:]
+        cls_ids = np.argmax(scores_all, axis=1)
+        confs = scores_all[np.arange(len(cls_ids)), cls_ids]
+
+        mask = confs >= conf
+        if not np.any(mask):
+            return DetectionBoxes.empty()
+
+        cx, cy, w, h = cx[mask], cy[mask], w[mask], h[mask]
+        confs = confs[mask].astype(np.float32)
+        cls_ids = cls_ids[mask].astype(np.float32)
+
+        x1 = cx - w * 0.5
+        y1 = cy - h * 0.5
+        x2 = cx + w * 0.5
+        y2 = cy + h * 0.5
+
+        # Class-offset boxes so NMS never suppresses a face against an overlapping plate.
+        offsets = cls_ids * _NMS_CLASS_OFFSET
+        nms_boxes = np.stack([x1 + offsets, y1 + offsets, w, h], axis=1).tolist()
+        indices = cv2.dnn.NMSBoxes(
+            bboxes=nms_boxes,
+            scores=confs.tolist(),
+            score_threshold=float(conf),
+            nms_threshold=float(iou),
+        )
+        if len(indices) == 0:
+            return DetectionBoxes.empty()
+
+        keep = np.asarray(indices, dtype=np.int64).reshape(-1)
+        xyxy_raw = np.stack([x1[keep], y1[keep], x2[keep], y2[keep]], axis=1)
+        xyxy = _unletterbox_and_clip(xyxy_raw, r, pad_w, pad_h, orig_w, orig_h)
+        return DetectionBoxes(xyxy, confs[keep], cls_ids[keep])
+
+    @staticmethod
+    def _looks_like_end2end(preds: np.ndarray) -> bool:
+        """Distinguish ``(N, 6)`` end-to-end ``[x1, y1, x2, y2, conf, cls]`` from raw ``(N, 4+nc)``."""
+        if len(preds) == 0:
+            return True
+        cls_col = preds[:, 5]
+        is_int_like = np.allclose(cls_col, np.round(cls_col), atol=1e-4)
+        return bool(is_int_like and np.all(cls_col >= 0))

@@ -62,7 +62,7 @@ Options:
                       Run folder gets "-wlplate".
   --confidence X      Detection confidence threshold (0.0 to 1.0; sets faceConfidenceThreshold and plateConfidenceThreshold in batch config).
   --imgsz N           Input size for the chosen detection mode (multiple of 32). Default: the mode's own size.
-  --model FILE        A model file in engine/models for the chosen detection mode (e.g. yolo26n-1280-e20-crowd.pt),
+  --model FILE        A model file in engine/models for the chosen detection mode (e.g. yolo26n-1280-e5-dashcam-clean.onnx),
                       without changing the deployment for good. Default: the mode's own model.
                       --model / --imgsz set MODE_FAST (or MODE_MAX_PRIVACY) and YOLO_MODEL_NAME on image-worker for the
                       run and restore them afterwards. The engine image already contains every file in engine/models;
@@ -413,7 +413,8 @@ if [ -n "$MODEL" ]; then
 fi
 EFFECTIVE_MODEL="${MODEL:-$MODE_MODEL}"
 EFFECTIVE_IMGSZ="${IMGSZ:-$MODE_IMGSZ}"
-MODEL_TAG="$(basename "$EFFECTIVE_MODEL" .pt)"
+_base="$(basename "$EFFECTIVE_MODEL")"
+MODEL_TAG="${_base%.*}"
 echo "Detection mode $DETECTION_MODE: $MODEL_TAG at ${EFFECTIVE_IMGSZ}px"
 SET_TAG="100"
 if [ "$DATASET" = "large" ]; then

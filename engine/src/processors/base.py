@@ -30,13 +30,13 @@ DEFAULT_FACE_SIMILARITY = 0.45
 def parse_mode_config(
     mode_name: str,
     config_str: str,
-    default_model: str = "yolo26n-1280-e5-dashcam-clean.pt",
+    default_model: str = "yolo26n-1280-e5-dashcam-clean.onnx",
     default_imgsz: int = 1280,
 ) -> DetectionModeConfig:
     """Parse configuration string in format '<model_name>@<imgsz>:face=<conf>,plate=<conf>'.
 
     Example:
-        'yolo26n-1280-e5-dashcam-clean.pt@1280:face=0.17,plate=0.11'
+        'yolo26n-1280-e5-dashcam-clean.onnx@1280:face=0.17,plate=0.11'
     """
     config_str = (config_str or "").strip()
     model_name = default_model
@@ -101,11 +101,11 @@ def get_detection_mode_config(mode: Optional[str] = "fast") -> DetectionModeConf
     norm_mode = (mode or "fast").lower().strip()
     if norm_mode in ("max_privacy", "accurate"):
         raw_cfg = settings.mode_max_privacy
-        default_model = "yolo26s-1280-e5-dashcam-clean.pt"
+        default_model = "yolo26s-1280-e5-dashcam-clean.onnx"
         return parse_mode_config("max_privacy", raw_cfg, default_model=default_model)
     else:
         raw_cfg = settings.mode_fast
-        default_model = "yolo26n-1280-e5-dashcam-clean.pt"
+        default_model = "yolo26n-1280-e5-dashcam-clean.onnx"
         return parse_mode_config("fast", raw_cfg, default_model=default_model)
 
 
@@ -156,7 +156,17 @@ def parse_confidence_thresholds(
     return {"face": face, "plate": plate}
 
 
-def apply_redaction_style(roi: np.ndarray, style: str, strength: Optional[int] = None) -> np.ndarray:
+def redaction_shape_for_label(label: Optional[str]) -> str:
+    """Return the redaction mask shape ('oval' for faces, 'rect' otherwise)."""
+    return "oval" if (label or "").strip().lower() == "face" else "rect"
+
+
+def apply_redaction_style(
+    roi: np.ndarray,
+    style: str,
+    strength: Optional[int] = None,
+    shape: str = "rect",
+) -> np.ndarray:
     """Apply blur, pixelate, or blackout to a single region of interest.
 
     Complies with Contract §2: strength is relative to ROI dimensions.
@@ -164,6 +174,8 @@ def apply_redaction_style(roi: np.ndarray, style: str, strength: Optional[int] =
     - pixelate: strength defines the number of mosaic cells across ROI width
       (default: 8, range: 3-32). Smaller strength means coarser mosaic.
     - blur: Gaussian radius sigma is strength% of ROI width (default: 15, range: 1-50).
+    - shape: 'rect' (default) covers the full ROI; 'oval' applies an anti-aliased
+      elliptical mask with subtle edge feathering for ROIs where min(w, h) >= 16.
     """
     h, w = roi.shape[:2]
     if h <= 0 or w <= 0:
@@ -172,7 +184,7 @@ def apply_redaction_style(roi: np.ndarray, style: str, strength: Optional[int] =
     style = style.lower() if isinstance(style, str) else "blur"
 
     if style == "blackout":
-        return np.zeros_like(roi)
+        redacted = np.zeros_like(roi)
 
     elif style == "pixelate":
         val = strength if (strength is not None and strength > 0) else DEFAULT_REDACTION_STRENGTHS["pixelate"]
@@ -181,7 +193,7 @@ def apply_redaction_style(roi: np.ndarray, style: str, strength: Optional[int] =
         down_w = max(1, int(round(w / block_size)))
         down_h = max(1, int(round(h / block_size)))
         small = cv2.resize(roi, (down_w, down_h), interpolation=cv2.INTER_LINEAR)
-        return cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+        redacted = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
 
     else:  # blur
         val = strength if (strength is not None and strength > 0) else DEFAULT_REDACTION_STRENGTHS["blur"]
@@ -191,7 +203,34 @@ def apply_redaction_style(roi: np.ndarray, style: str, strength: Optional[int] =
         if ksize % 2 == 0:
             ksize += 1
         ksize = max(3, ksize)
-        return cv2.GaussianBlur(roi, (ksize, ksize), sigma)
+        redacted = cv2.GaussianBlur(roi, (ksize, ksize), sigma)
+
+    if shape != "oval":
+        return redacted
+
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.ellipse(
+        mask,
+        (w // 2, h // 2),
+        (max(1, w // 2), max(1, h // 2)),
+        0,
+        0,
+        360,
+        255,
+        thickness=-1,
+        lineType=cv2.LINE_AA,
+    )
+    if min(w, h) >= 16:
+        feather = max(3, int(round(min(w, h) * 0.08)) | 1)
+        mask = cv2.GaussianBlur(mask, (feather, feather), 0)
+    alpha = mask.astype(np.float32) / 255.0
+    if roi.ndim == 3:
+        alpha = alpha[..., np.newaxis]
+    return np.clip(
+        redacted.astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha),
+        0,
+        255,
+    ).astype(np.uint8)
 
 
 class BaseProcessor(ABC):

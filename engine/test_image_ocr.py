@@ -30,11 +30,12 @@ CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 if CURRENT_DIR not in sys.path:
     sys.path.insert(0, CURRENT_DIR)
 
-from src.processors.base import apply_redaction_style  # noqa: E402
+from src.processors.base import apply_redaction_style, resolve_model_path  # noqa: E402
 from src.processors.plate_ocr import (  # noqa: E402
     PlateOCRRecognizer,
     PlateWhitelistManager,
 )
+from src.processors.yolo_onnx import OnnxYoloDetector  # noqa: E402
 
 
 def create_demo_image(output_path: str = "demo_plates.jpg") -> Tuple[str, List[str]]:
@@ -125,24 +126,12 @@ def test_full_image(
 
     orig_h, orig_w = img.shape[:2]
 
-    # Tìm weights mô hình phát hiện biển số
-    model_paths = [
-        "engine/models/yolo26n-1280-e20-crowd.pt",
-        "models/yolo26n-1280-e20-crowd.pt",
-        "engine/models/yolov8n-oiv7.pt",
-        "models/yolov8n-oiv7.pt",
-    ]
-    chosen_model = None
-    for p in model_paths:
-        if os.path.exists(p):
-            chosen_model = p
-            break
-
-    if not chosen_model:
-        print("[!] Lỗi: Không tìm thấy file model YOLO (.pt) trong thư mục 'engine/models/'.")
+    # Tìm weights mô hình phát hiện biển số (ONNX)
+    try:
+        chosen_model = resolve_model_path("yolo26n-1280-e5-dashcam-clean.onnx")
+    except FileNotFoundError:
+        print("[!] Lỗi: Không tìm thấy file model YOLO ONNX ('yolo26n-1280-e5-dashcam-clean.onnx') trong 'engine/models/'.")
         return
-
-    from ultralytics import YOLO
 
     print("\n=======================================================")
     print("[*] BẮT ĐẦU KIỂM THỬ TOÀN TRÌNH OCR TRÊN ẢNH")
@@ -154,7 +143,7 @@ def test_full_image(
     print(f"    - Kiểu che (Style):    {style} (strength={strength})")
     print("=======================================================")
 
-    detector = YOLO(chosen_model)
+    detector = OnnxYoloDetector(chosen_model)
     recognizer = PlateOCRRecognizer()
     whitelist_mgr = PlateWhitelistManager(recognizer=recognizer)
     norm_whitelist = whitelist_mgr.normalize_whitelist(whitelist_plates or [])

@@ -3,10 +3,17 @@ import os
 import sys
 
 import numpy as np
+import onnxruntime as ort
+import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from src.processors.face_embedding import FaceEmbedder, ARCFACE_TEMPLATE, align_face
+from src.processors.face_embedding import (
+    ARCFACE_TEMPLATE,
+    YUNET_INPUT_SIZE,
+    FaceEmbedder,
+    align_face,
+)
 
 MODELS_DIR = os.environ.get("MODELS_DIR", "models")
 
@@ -39,8 +46,62 @@ def test_no_face_falls_back():
     print("✅ no-face crop falls back")
 
 
+def test_yunet_ort_alignment_produces_112_crop():
+    """Verify YuNet runs through ORT session and decodes landmarks into a 112x112 crop."""
+    emb = FaceEmbedder(models_dir=MODELS_DIR)
+    session = emb._get_align_session()
+    assert isinstance(session, ort.InferenceSession)
+
+    # Synthesize a single confident detection at stride 8, cell (40, 40) (center of 640x640)
+    # with valid 5-point landmarks shaped like ARCFACE_TEMPLATE.
+    scale_x = YUNET_INPUT_SIZE / 112.0
+    scale_y = YUNET_INPUT_SIZE / 112.0
+    template_640 = ARCFACE_TEMPLATE * np.array([scale_x, scale_y], dtype=np.float32)
+
+    fake_outputs = []
+    for name in ("cls", "obj"):
+        for stride in (8, 16, 32):
+            n = (YUNET_INPUT_SIZE // stride) ** 2
+            arr = np.zeros((1, n, 1), dtype=np.float32)
+            if stride == 8:
+                arr[0, 40 * 80 + 40, 0] = 0.95
+            fake_outputs.append(arr)
+    for stride in (8, 16, 32):
+        n = (YUNET_INPUT_SIZE // stride) ** 2
+        arr = np.zeros((1, n, 4), dtype=np.float32)
+        if stride == 8:
+            arr[0, 40 * 80 + 40] = [0.0, 0.0, np.log(20.0), np.log(20.0)]
+        fake_outputs.append(arr)
+    for stride in (8, 16, 32):
+        n = (YUNET_INPUT_SIZE // stride) ** 2
+        arr = np.zeros((1, n, 10), dtype=np.float32)
+        if stride == 8:
+            rel = (template_640 / float(stride)) - np.array([40.0, 40.0], dtype=np.float32)
+            arr[0, 40 * 80 + 40] = rel.reshape(-1)
+        fake_outputs.append(arr)
+
+    class StubSession:
+        def run(self, _output_names, feed):
+            tensor = next(iter(feed.values()))
+            assert tensor.shape == (1, 3, YUNET_INPUT_SIZE, YUNET_INPUT_SIZE)
+            return fake_outputs
+
+    emb._align_session = StubSession()
+    crop = np.random.RandomState(2).randint(0, 255, (160, 160, 3), dtype=np.uint8)
+    aligned = emb.align_crop(crop)
+    assert aligned is not None and aligned.shape == (112, 112, 3)
+
+
+def test_face_embedder_gpu_fails_fast_without_cuda():
+    if "CUDAExecutionProvider" in ort.get_available_providers():
+        pytest.skip("CUDA is available on this host")
+    with pytest.raises(RuntimeError, match="DEVICE=gpu"):
+        FaceEmbedder(models_dir=MODELS_DIR, device="gpu")
+
+
 if __name__ == "__main__":
     test_align_identity()
     test_missing_align_model_matches_resize()
     test_no_face_falls_back()
+    test_yunet_ort_alignment_produces_112_crop()
     print("🎉 face alignment tests passed")

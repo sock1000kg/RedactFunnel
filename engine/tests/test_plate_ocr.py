@@ -14,6 +14,8 @@ import sys
 
 import cv2
 import numpy as np
+import onnxruntime as ort
+import pytest
 from PIL import Image
 
 # Ensure engine is on sys.path
@@ -163,7 +165,7 @@ def test_privacy_by_design_policy():
 
 def test_image_redact_with_plate_whitelist_e2e():
     """Verify ImageRedactProcessor whitelists authorized plates and redacts unauthorized plates."""
-    processor = ImageRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.pt")
+    processor = ImageRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.onnx")
 
     # Create synthetic base image 640x480 with gray background
     img = np.full((480, 640, 3), 150, dtype=np.uint8)
@@ -287,4 +289,11 @@ def test_fuzzy_levenshtein_plate_matching():
     is_m5, target5 = PlateWhitelistManager.is_plate_match("67B112345", norm_wl)
     assert is_m5 is False
     assert target5 is None
+
+
+def test_plate_ocr_gpu_fails_fast_without_cuda():
+    if "CUDAExecutionProvider" in ort.get_available_providers():
+        pytest.skip("CUDA is available on this host")
+    with pytest.raises(RuntimeError, match="DEVICE=gpu"):
+        PlateOCRRecognizer(device="gpu")
 

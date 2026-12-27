@@ -131,7 +131,7 @@ def test_whitelist_reference_errors():
     embedder = FaceEmbedder(model_name="w600k_mbf.onnx")
     manager = WhitelistManager(embedder=embedder)
 
-    processor = ImageRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.pt", face_embedder=embedder, whitelist_manager=manager)
+    processor = ImageRedactProcessor(model_name="yolo26n-1280-e5-dashcam-clean.onnx", face_embedder=embedder, whitelist_manager=manager)
 
     # 1. Empty bytes
     try:
@@ -209,7 +209,7 @@ def test_vlogger_mode_two_persons():
     whitelist_manager = WhitelistManager(embedder=controlled_embedder)
 
     processor = ImageRedactProcessor(
-        model_name="yolo26n-1280-e5-dashcam-clean.pt",
+        model_name="yolo26n-1280-e5-dashcam-clean.onnx",
         face_embedder=controlled_embedder,
         whitelist_manager=whitelist_manager,
     )
@@ -281,9 +281,12 @@ def test_vlogger_mode_two_persons():
     whitelisted_crop = out_img[40:100, 40:100]
     assert np.mean(whitelisted_crop) > 180, "Whitelisted face was incorrectly modified or redacted!"
 
-    # Stranger face (40..100, 160..220) must be blacked out (near zeros due to JPEG lossy compression)
+    # Stranger face (40..100, 160..220) uses an oval blackout mask: center is near zero (JPEG lossy),
+    # while outer corners retain the original dark pixel value (~50).
     stranger_crop = out_img[40:100, 160:220]
-    assert np.max(stranger_crop) <= 5, f"Stranger face was not blacked out! Max value: {np.max(stranger_crop)}"
+    assert np.max(stranger_crop[25:35, 25:35]) <= 5, f"Stranger face center was not blacked out! Max value: {np.max(stranger_crop[25:35, 25:35])}"
+    for r, c in [(0, 0), (0, 59), (59, 0), (59, 59)]:
+        assert np.mean(stranger_crop[r, c]) >= 40, f"Stranger face corner ({r}, {c}) was unexpectedly blacked out: {stranger_crop[r, c]}"
 
     print("  ✅ Visual verification: Whitelisted face preserved, stranger face redacted!")
     print("=> TEST 4 PASSED!\n")

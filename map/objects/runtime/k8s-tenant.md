@@ -19,8 +19,9 @@ Kustomize + Helm deployment of RedactFunnel on the **Lab-sock** k3s cluster (`ho
 ## Shape
 
 - Workloads (`infra/app/`): `web/` (`deployment`, `service`, `route`, `demo-configmap`, `demo-reset-cronjob`), `engine-workers/` (`image-worker`, `video-worker`, `scaledobjects`), `postgresql/` (Bitnami 18.6.0), `nats/` (JetStream + `nats-setup` Job), `minio/` (custom image + `minio-setup` Job + `blob-imgproc` HTTPRoute), `sealed-secret.yaml`.
+- GPU overlay (`infra/overlays/gpu/`): Kustomize overlay targeting `../../app` that swaps engine workers to `:main-gpu`, sets `DEVICE=gpu`, `YOLO_IMGSZ=1280`, `nvidia.com/gpu: "1"`, `runtimeClassName: nvidia`, and removes the `home-server` `nodeSelector` pin.
 - Cluster-wide KEDA install: `infra/cluster/keda/`.
-- Scripts: `infra/deploy.sh [cluster|app]`, `infra/seal.sh`, `infra/verify-render.sh`, `infra/smoke-test.sh`.
+- Scripts: `infra/deploy.sh [cluster|app] [--runtime cpu|gpu]` (also `RUNTIME=cpu|gpu`), `infra/seal.sh`, `infra/verify-render.sh`, `infra/smoke-test.sh`.
 - Shared demo email: `ConfigMap/web-demo-config` (`DEMO_USER_USERNAME: demo`) referenced by both `deployment/web` and `cronjob/web-demo-reset`.
 
 Citations: `infra/app/kustomization.yaml`, `infra/app/web/demo-configmap.yaml:1-10`, `infra/app/web/deployment.yaml:166-180`, `infra/app/web/demo-reset-cronjob.yaml:1-91`, `infra/deploy.sh:93-108`

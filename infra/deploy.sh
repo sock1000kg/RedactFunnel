@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Deploy the ImageProcessing tenant to the Lab-sock k3s cluster.
 #
-#   infra/deploy.sh cluster   # KEDA, namespace keda (once per cluster)
-#   infra/deploy.sh app       # namespace imgproc (default if no argument)
+#   infra/deploy.sh cluster                # KEDA, namespace keda (once per cluster)
+#   infra/deploy.sh app                    # namespace imgproc, CPU overlay (default)
+#   infra/deploy.sh app --runtime gpu      # namespace imgproc, GPU overlay
+#   RUNTIME=gpu infra/deploy.sh app        # equivalent via env var
 #
+# RUNTIME selects the worker runtime overlay: cpu (default) or gpu.
 # KUBE_CONTEXT overrides the kubectl context (default: current context).
 set -euo pipefail
 
@@ -11,10 +14,11 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<'EOF'
-usage: deploy.sh [cluster|app]
+usage: deploy.sh [cluster|app] [--runtime cpu|gpu]
 
-  cluster  install KEDA into namespace keda (--server-side, CRDs are large)
-  app      deploy namespace imgproc (default)
+  cluster              install KEDA into namespace keda (--server-side, CRDs are large)
+  app                  deploy namespace imgproc (default)
+  --runtime <cpu|gpu>  select worker runtime overlay (default: cpu; env: RUNTIME=cpu|gpu)
 EOF
 }
 
@@ -28,6 +32,7 @@ log() {
 }
 
 KUBE_CONTEXT="${KUBE_CONTEXT:-}"
+RUNTIME="${RUNTIME:-cpu}"
 KUBECTL=(kubectl)
 if [ -n "$KUBE_CONTEXT" ]; then
   KUBECTL+=(--context "$KUBE_CONTEXT")
@@ -92,14 +97,18 @@ deploy_cluster() {
 
 deploy_app() {
   ns="imgproc"
+  local kustomize_dir="$SCRIPT_DIR/app"
+  if [ "$RUNTIME" = "gpu" ]; then
+    kustomize_dir="$SCRIPT_DIR/overlays/gpu"
+  fi
   require_sealed_secret
 
   # Job specs are immutable, so the previous run's jobs must go first
   log "removing previous setup jobs in $ns"
   "${KUBECTL[@]}" delete job -n "$ns" -l app.kubernetes.io/part-of=imgproc-setup --ignore-not-found=true
 
-  log "applying $SCRIPT_DIR/app"
-  kubectl kustomize --enable-helm "$SCRIPT_DIR/app" |
+  log "applying $kustomize_dir (runtime=$RUNTIME)"
+  kubectl kustomize --enable-helm "$kustomize_dir" |
     "${KUBECTL[@]}" apply -f -
 
   wait_for_workloads "$ns"
@@ -108,18 +117,47 @@ deploy_app() {
 }
 
 main() {
+  local target=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --runtime)
+        [ $# -ge 2 ] || { usage >&2; die "--runtime requires a value (cpu or gpu)"; }
+        RUNTIME="$2"
+        shift 2
+        ;;
+      --runtime=*)
+        RUNTIME="${1#--runtime=}"
+        shift
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      cluster|app)
+        [ -z "$target" ] || { usage >&2; die "unexpected extra target: $1"; }
+        target="$1"
+        shift
+        ;;
+      *)
+        usage >&2
+        die "unknown argument: $1"
+        ;;
+    esac
+  done
+
+  case "$RUNTIME" in
+    cpu|gpu) ;;
+    *)
+      usage >&2
+      die "invalid RUNTIME: $RUNTIME (expected cpu or gpu)"
+      ;;
+  esac
+
   command -v kubectl >/dev/null 2>&1 || die "kubectl not found in PATH"
-  target="${1:-app}"
+  target="${target:-app}"
   case "$target" in
     cluster) deploy_cluster ;;
     app) deploy_app ;;
-    -h|--help)
-      usage
-      ;;
-    *)
-      usage >&2
-      die "unknown target: $1"
-      ;;
   esac
 }
 

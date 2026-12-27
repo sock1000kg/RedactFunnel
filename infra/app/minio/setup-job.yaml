@@ -16,7 +16,7 @@ spec:
     spec:
       restartPolicy: OnFailure
       nodeSelector:
-        kubernetes.io/hostname: home-server
+        node-role.kubernetes.io/workload: "true"
       containers:
         - name: mc
           image: socknot1000kg/minio:RELEASE.2025-10-15T17-29-55Z

@@ -1,0 +1,57 @@
+# GPU Strategic Merge Patch for engine workers.
+# Both pools request nvidia.com/gpu: "1" and run at YOLO_IMGSZ: "1280" with DEVICE: "gpu".
+#
+# Single-GPU nodes: when running both image-worker (max 3) and video-worker (max 1)
+# concurrently, enable cluster-level NVIDIA device-plugin time-slicing (e.g.,
+# sharing.timeSlicing.resources: [{ name: nvidia.com/gpu, replicas: 4 }]); without
+# time-slicing, only 1 GPU worker pod can run at a time.
+#
+# Optional operator overrides:
+# - To pin workers to GPU nodes, replace `nodeSelector: null` with:
+#     nodeSelector:
+#       nvidia.com/gpu.present: "true"
+# - If your cluster already defaults to the NVIDIA container runtime, you may omit
+#   `runtimeClassName: nvidia`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: image-worker
+spec:
+  template:
+    spec:
+      nodeSelector: null
+      runtimeClassName: nvidia
+      containers:
+        - name: image-worker
+          env:
+            - name: DEVICE
+              value: "gpu"
+            - name: YOLO_IMGSZ
+              value: "1280"
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+            limits:
+              nvidia.com/gpu: "1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: video-worker
+spec:
+  template:
+    spec:
+      nodeSelector: null
+      runtimeClassName: nvidia
+      containers:
+        - name: video-worker
+          env:
+            - name: DEVICE
+              value: "gpu"
+            - name: YOLO_IMGSZ
+              value: "1280"
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+            limits:
+              nvidia.com/gpu: "1"

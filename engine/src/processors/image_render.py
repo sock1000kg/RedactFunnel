@@ -12,6 +12,7 @@ from .base import (
     BaseProcessor,
     DEFAULT_REDACTION_STRENGTHS,
     apply_redaction_style,
+    redaction_shape_for_label,
     describe_image_error,
 )
 from .image_redact import InvalidInputFileError
@@ -221,7 +222,9 @@ class ImageRenderProcessor(BaseProcessor):
 
             if px2 > px1 and py2 > py1:
                 roi = img_bgr[py1:py2, px1:px2]
-                img_bgr[py1:py2, px1:px2] = apply_redaction_style(roi, box_style, box_strength)
+                img_bgr[py1:py2, px1:px2] = apply_redaction_style(
+                    roi, box_style, box_strength, shape=redaction_shape_for_label(item.get("label"))
+                )
                 processed_boxes_count += 1
 
         # 5. Encode output image according to quality preset and strip EXIF

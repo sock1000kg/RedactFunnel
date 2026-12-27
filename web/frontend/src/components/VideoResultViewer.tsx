@@ -184,8 +184,8 @@ export function VideoResultViewer({
 
   const completed = job.status === "COMPLETED";
   const canEdit = completed && typeof job.resultSummary?.tracksKey === "string";
-  const resultPath = completed ? `/api/jobs/${job.id}/result-url` : null;
-  const originalPath = completed && showOriginal ? `/api/jobs/${job.id}/original-url` : null;
+  const resultPath = completed ? `/api/jobs/${job.id}/result-url?proxy=1` : null;
+  const originalPath = completed && showOriginal ? `/api/jobs/${job.id}/original-url?proxy=1` : null;
   const result = usePresignedUrl(resultPath);
   const original = usePresignedUrl(originalPath);
   const shownPath = showOriginal ? originalPath : resultPath;

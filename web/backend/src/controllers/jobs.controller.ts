@@ -40,8 +40,9 @@ export async function getJobResultUrlHandler(request: Request, response: Respons
   try {
     const id = request.params.id as string;
     const userId = request.authUser!.id;
-    const download = request.query.download === "1";
-    const result = await getJobResultPresignedUrl(id, userId, { download });
+    const download = request.query?.download === "1";
+    const proxy = request.query?.proxy === "1";
+    const result = await getJobResultPresignedUrl(id, userId, { download, proxy });
     response.json(result);
   } catch (error) {
     next(error);
@@ -60,7 +61,8 @@ export async function getJobOriginalUrlHandler(
   try {
     const id = request.params.id as string;
     const userId = request.authUser!.id;
-    const result = await getJobOriginalPresignedUrl(id, userId);
+    const proxy = request.query?.proxy === "1";
+    const result = await getJobOriginalPresignedUrl(id, userId, { proxy });
     response.json(result);
   } catch (error) {
     next(error);

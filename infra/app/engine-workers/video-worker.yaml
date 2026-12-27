@@ -23,7 +23,7 @@ spec:
         imgproc.io/pool: video
     spec:
       nodeSelector:
-        kubernetes.io/hostname: home-server
+        node-role.kubernetes.io/workload: "true"
       terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
@@ -61,8 +61,8 @@ spec:
                 secretKeyRef:
                   name: imgproc-minio
                   key: rootPassword
-            - name: YOLO_CONFIG_DIR
-              value: /tmp/Ultralytics
+            - name: DEVICE
+              value: cpu
             - name: YOLO_IMGSZ
               value: "960"
             # 3 h: a 33 s 1440p clip in Max privacy needs about 2.5 h on this CPU. Past it the job fails with JOB_TIMEOUT.

@@ -12,7 +12,7 @@ config:
       pvc:
         enabled: true
         size: 5Gi
-        storageClassName: local-path
+        storageClassName: imgproc-nats-hostpath
     # we only use the file store; keep the in-memory store tiny
     memoryStore:
       enabled: false
@@ -90,8 +90,6 @@ podTemplate:
         prometheus.io/scrape: "true"
         prometheus.io/port: "7777"
     spec:
-      nodeSelector:
-        kubernetes.io/hostname: home-server
       # The nats image has no USER, so without this the server runs as root. Pod level, so the config reloader
       # (which signals nats-server through the shared PID namespace) runs as the same uid and can still signal it.
       # fsGroup makes kubelet give the JetStream volume to group 1000 so a fresh PVC is writable.
