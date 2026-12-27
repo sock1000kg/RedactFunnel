@@ -239,6 +239,56 @@ describe("Presigned URLs Backend Unit Tests (Task 87)", () => {
       expect(disposition).toContain(".jpg");
     });
 
+    it("signs proxyKey when ?proxy=1 and falls back to outputKey when absent, while ?download=1 ignores ?proxy=1", async () => {
+      const proxyKey = `${batchId}/${jobId}/proxy.mp4`;
+      const outputKey = `${batchId}/${jobId}/result.mp4`;
+      vi.spyOn(jobRepository, "getJobOwnedByUser").mockResolvedValue({
+        id: jobId,
+        batchId,
+        originalFilename: "clip.mp4",
+        inputKey: `${batchId}/${jobId}/input.mp4`,
+        outputKey,
+        status: JobStatus.COMPLETED,
+        resultSummary: { proxyKey },
+      } as any);
+
+      const proxyRes = createMockResponse();
+      const next = vi.fn();
+      await getJobResultUrlHandler(
+        { params: { id: jobId }, query: { proxy: "1" }, authUser: { id: userId } } as any,
+        proxyRes,
+        next,
+      );
+      expect(next).not.toHaveBeenCalled();
+      expect(new URL(proxyRes.body.url).pathname).toContain(`results/${proxyKey}`);
+
+      const downloadRes = createMockResponse();
+      await getJobResultUrlHandler(
+        { params: { id: jobId }, query: { download: "1", proxy: "1" }, authUser: { id: userId } } as any,
+        downloadRes,
+        next,
+      );
+      expect(new URL(downloadRes.body.url).pathname).toContain(`results/${outputKey}`);
+      expect(new URL(downloadRes.body.url).pathname).not.toContain(proxyKey);
+
+      vi.spyOn(jobRepository, "getJobOwnedByUser").mockResolvedValue({
+        id: jobId,
+        batchId,
+        originalFilename: "old.mp4",
+        inputKey: `${batchId}/${jobId}/input.mp4`,
+        outputKey,
+        status: JobStatus.COMPLETED,
+        resultSummary: {},
+      } as any);
+      const fallbackRes = createMockResponse();
+      await getJobResultUrlHandler(
+        { params: { id: jobId }, query: { proxy: "1" }, authUser: { id: userId } } as any,
+        fallbackRes,
+        next,
+      );
+      expect(new URL(fallbackRes.body.url).pathname).toContain(`results/${outputKey}`);
+    });
+
     it("returns 404 when job belongs to another user", async () => {
       vi.spyOn(jobRepository, "getJobOwnedByUser").mockResolvedValue(null);
 
@@ -403,6 +453,49 @@ describe("Presigned URLs Backend Unit Tests (Task 87)", () => {
       const parsedUrl = new URL(res.body.url);
       expect(parsedUrl.pathname).toContain(`uploads/${batchId}/${jobId}/input.mp4`);
       expect(parsedUrl.pathname).not.toContain("results/");
+    });
+
+    it("signs originalProxyKey when ?proxy=1 and falls back to sourceKey/inputKey when absent", async () => {
+      const originalProxyKey = `${batchId}/${jobId}/original-proxy.mp4`;
+      const sourceKey = `${batchId}/${jobId}/source.mp4`;
+      vi.spyOn(jobRepository, "getJobOwnedByUser").mockResolvedValue({
+        id: jobId,
+        batchId,
+        originalFilename: "clip.mp4",
+        inputKey: `${batchId}/${jobId}/input.mp4`,
+        outputKey: `${batchId}/${jobId}/result.mp4`,
+        status: JobStatus.COMPLETED,
+        resultSummary: { originalProxyKey, sourceKey },
+      } as any);
+
+      const res = createMockResponse();
+      const next = vi.fn();
+      await getJobOriginalUrlHandler(
+        { params: { id: jobId }, query: { proxy: "1" }, authUser: { id: userId } } as any,
+        res,
+        next,
+      );
+      expect(next).not.toHaveBeenCalled();
+      const parsedUrl = new URL(res.body.url);
+      expect(parsedUrl.pathname).toContain(`results/${originalProxyKey}`);
+      expect(parsedUrl.searchParams.get("response-cache-control")).toBe("private, no-store");
+
+      vi.spyOn(jobRepository, "getJobOwnedByUser").mockResolvedValue({
+        id: jobId,
+        batchId,
+        originalFilename: "clip.mp4",
+        inputKey: `${batchId}/${jobId}/input.mp4`,
+        outputKey: `${batchId}/${jobId}/result.mp4`,
+        status: JobStatus.COMPLETED,
+        resultSummary: { sourceKey },
+      } as any);
+      const fallbackRes = createMockResponse();
+      await getJobOriginalUrlHandler(
+        { params: { id: jobId }, query: { proxy: "1" }, authUser: { id: userId } } as any,
+        fallbackRes,
+        next,
+      );
+      expect(new URL(fallbackRes.body.url).pathname).toContain(`results/${sourceKey}`);
     });
 
     it("returns 404 when job belongs to another user", async () => {

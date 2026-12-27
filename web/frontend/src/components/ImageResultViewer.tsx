@@ -10,7 +10,7 @@ import { Detection, Job, ReviewReason } from "../types";
 import { usePresignedUrl } from "../hooks/usePresignedUrl";
 import { editJob, EditJobBody, request } from "../api";
 import { formatJobErrorMessage } from "../utils/format";
-import { drawRedaction } from "../redaction-draw";
+import { drawRedaction, redactionShapeForLabel } from "../redaction-draw";
 import { MIN_DRAWN_BOX_PX } from "../video-tracks";
 import { DetectionList } from "./DetectionList";
 import { EditableBox } from "./ui/EditableBox";
@@ -318,7 +318,7 @@ export function ImageResultViewer({
           width: (x2 - x1) * scale,
           height: (y2 - y1) * scale,
         };
-        drawRedaction(context, box, editStyle, editStrength, editPadding);
+        drawRedaction(context, box, editStyle, editStrength, editPadding, redactionShapeForLabel(d.label));
       }
     });
 

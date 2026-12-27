@@ -287,18 +287,25 @@ export interface VideoRenderCommand {
   };
 }
 
+function readSummaryKey(resultSummary: unknown, field: string): string | null {
+  if (typeof resultSummary !== "object" || resultSummary === null) {
+    return null;
+  }
+  const value = (resultSummary as Record<string, unknown>)[field];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 /**
  * Reads the constant-frame-rate copy key from a video job's result summary.
  *
  * Why a helper: several services need the copy's key, and most jobs have none (constant-frame-rate uploads, older jobs).
  */
-export function videoSourceKey(resultSummary: unknown): string | null {
-  if (typeof resultSummary !== "object" || resultSummary === null) {
-    return null;
-  }
-  const sourceKey = (resultSummary as Record<string, unknown>).sourceKey;
-  return typeof sourceKey === "string" && sourceKey.length > 0 ? sourceKey : null;
-}
+export const videoSourceKey = (resultSummary: unknown): string | null => readSummaryKey(resultSummary, "sourceKey");
+
+export const videoProxyKey = (resultSummary: unknown): string | null => readSummaryKey(resultSummary, "proxyKey");
+
+export const videoOriginalProxyKey = (resultSummary: unknown): string | null =>
+  readSummaryKey(resultSummary, "originalProxyKey");
 
 /**
  * Serializes a video-render command to re-render a completed video from its saved tracks file per Contract §2D.

@@ -15,6 +15,7 @@ from .base import (
     DEFAULT_REVIEW_THRESHOLD,
     DEFAULT_REDACTION_STRENGTHS,
     apply_redaction_style,
+    redaction_shape_for_label,
     describe_image_error,
     get_detection_mode_config,
     resolve_model_path,
@@ -142,9 +143,14 @@ class ImageRedactProcessor(BaseProcessor):
         return self.plate_whitelist_manager
 
     @staticmethod
-    def _apply_redaction_style(roi: np.ndarray, style: str, strength: Optional[int] = None) -> np.ndarray:
+    def _apply_redaction_style(
+        roi: np.ndarray,
+        style: str,
+        strength: Optional[int] = None,
+        shape: str = "rect",
+    ) -> np.ndarray:
         """Apply blur, pixelate, or blackout to a single region of interest."""
-        return apply_redaction_style(roi, style, strength)
+        return apply_redaction_style(roi, style, strength, shape=shape)
 
     def process(
         self,
@@ -378,7 +384,9 @@ class ImageRedactProcessor(BaseProcessor):
 
             if px2 > px1 and py2 > py1:
                 roi = img_bgr[py1:py2, px1:px2]
-                img_bgr[py1:py2, px1:px2] = self._apply_redaction_style(roi, style, strength)
+                img_bgr[py1:py2, px1:px2] = self._apply_redaction_style(
+                    roi, style, strength, shape=redaction_shape_for_label(det.get("label"))
+                )
 
         # 6. Encode output image according to quality preset and strip EXIF
         output_cfg = params.get("output", {}) if params else {}

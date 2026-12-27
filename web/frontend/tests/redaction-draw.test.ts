@@ -11,8 +11,11 @@ type FakeContext = {
   drawImage: ReturnType<typeof vi.fn>;
   fillRect: ReturnType<typeof vi.fn>;
   getImageData: ReturnType<typeof vi.fn>;
-  save: () => void;
-  restore: () => void;
+  save: ReturnType<typeof vi.fn>;
+  restore: ReturnType<typeof vi.fn>;
+  beginPath: ReturnType<typeof vi.fn>;
+  ellipse: ReturnType<typeof vi.fn>;
+  clip: ReturnType<typeof vi.fn>;
   translate: () => void;
   scale: () => void;
   fillStyle: string;
@@ -35,8 +38,11 @@ function installFakeCanvas(filterSupported: boolean) {
         getImageData: vi.fn(() => {
           throw new Error("tainted canvas: pixels cannot be read");
         }),
-        save: () => undefined,
-        restore: () => undefined,
+        save: vi.fn(),
+        restore: vi.fn(),
+        beginPath: vi.fn(),
+        ellipse: vi.fn(),
+        clip: vi.fn(),
         translate: () => undefined,
         scale: () => undefined,
         fillStyle: "",
@@ -113,5 +119,43 @@ describe("drawRedaction", () => {
     // It shrank and enlarged the crop with smoothing on, so the result is a real blur of the crop.
     const resamples = [...contexts.values()].filter((c) => c.canvas !== canvas && c.imageSmoothingQuality === "high");
     expect(resamples.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("maps face label to oval and plate/other labels to rect", async () => {
+    vi.resetModules();
+    const { redactionShapeForLabel } = await import("../src/redaction-draw");
+    expect(redactionShapeForLabel("face")).toBe("oval");
+    expect(redactionShapeForLabel(" FACE ")).toBe("oval");
+    expect(redactionShapeForLabel("plate")).toBe("rect");
+    expect(redactionShapeForLabel("custom")).toBe("rect");
+    expect(redactionShapeForLabel("")).toBe("rect");
+    expect(redactionShapeForLabel(null)).toBe("rect");
+    expect(redactionShapeForLabel(undefined)).toBe("rect");
+  });
+
+  it("clips to an ellipse for oval shape and not for rect shape", async () => {
+    installFakeCanvas(true);
+    const drawRedaction = await loadDrawRedaction();
+    const canvas = mainCanvas(200, 100);
+    const context = canvas.getContext("2d") as unknown as CanvasRenderingContext2D;
+    const fake = contexts.get(canvas) as FakeContext;
+
+    drawRedaction(context, { x: 20, y: 20, width: 50, height: 30 }, "blackout", 15, 0.1, "oval");
+    expect(fake.save).toHaveBeenCalledTimes(1);
+    expect(fake.beginPath).toHaveBeenCalledTimes(1);
+    expect(fake.ellipse).toHaveBeenCalledWith(45, 35, 30, 18, 0, 0, Math.PI * 2);
+    expect(fake.clip).toHaveBeenCalledTimes(1);
+    expect(fake.fillRect).toHaveBeenCalledWith(15, 17, 60, 36);
+    expect(fake.restore).toHaveBeenCalledTimes(1);
+
+    fake.save.mockClear();
+    fake.beginPath.mockClear();
+    fake.ellipse.mockClear();
+    fake.clip.mockClear();
+    fake.restore.mockClear();
+
+    drawRedaction(context, { x: 20, y: 20, width: 50, height: 30 }, "blackout", 15, 0.1, "rect");
+    expect(fake.ellipse).not.toHaveBeenCalled();
+    expect(fake.clip).not.toHaveBeenCalled();
   });
 });

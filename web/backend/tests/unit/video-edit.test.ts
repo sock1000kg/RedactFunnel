@@ -61,6 +61,8 @@ describe("Video Edit Unit Tests (Task 12)", () => {
       ],
       tracksKey,
       sourceKey: `${batchId}/${jobId}/source.mp4`,
+      proxyKey: `${batchId}/${jobId}/proxy.mp4`,
+      originalProxyKey: `${batchId}/${jobId}/original-proxy.mp4`,
       processingTimeMs: 4200,
     },
     error: null,
@@ -225,6 +227,8 @@ describe("Video Edit Unit Tests (Task 12)", () => {
 
       expect(insertedData.replacesJobId).toBe(jobId);
       expect(insertedData.resultSummary.sourceKey).toBe(`${batchId}/${jobId}/source.mp4`);
+      expect(insertedData.resultSummary.originalProxyKey).toBe(`${batchId}/${jobId}/original-proxy.mp4`);
+      expect(insertedData.resultSummary).not.toHaveProperty("proxyKey");
       expect(insertedData.resultSummary.tracks).toEqual([
         expect.objectContaining({ trackId: 1, redacted: false }),
         expect.objectContaining({ trackId: 2, redacted: true }),
@@ -436,9 +440,20 @@ describe("Video Edit Unit Tests (Task 12)", () => {
   });
 
   describe("5. Deletion: deleteJobById tracksKey cleanup and active edit guard", () => {
-    it("deletes tracksKey and sourceKey when count is 0, keeps both when count is 1, and throws 409 JOB_ACTIVE when edit is active", async () => {
+    it("deletes tracksKey, sourceKey, and originalProxyKey when count is 0, deletes proxyKey always, keeps shared keys when count is 1, and throws 409 JOB_ACTIVE when edit is active", async () => {
       const sourceKey = `${batchId}/${jobId}/source.mp4`;
-      vi.spyOn(jobRepository, "getJobOwnedByUser").mockResolvedValue(completedVideoJob as any);
+      const proxyKey = `${batchId}/${jobId}/proxy.mp4`;
+      const originalProxyKey = `${batchId}/${jobId}/original-proxy.mp4`;
+      const videoWithProxies = {
+        ...completedVideoJob,
+        resultSummary: {
+          ...(completedVideoJob.resultSummary as Record<string, unknown>),
+          sourceKey,
+          proxyKey,
+          originalProxyKey,
+        },
+      };
+      vi.spyOn(jobRepository, "getJobOwnedByUser").mockResolvedValue(videoWithProxies as any);
       vi.spyOn(jobRepository, "countOtherJobsWithInput").mockResolvedValue(0);
       vi.spyOn(jobRepository, "countJobsByBatchId").mockResolvedValue(2);
       vi.spyOn(jobRepository, "deleteJob").mockResolvedValue();
@@ -451,21 +466,25 @@ describe("Video Edit Unit Tests (Task 12)", () => {
       await expect(deleteJobById(jobId, userId)).rejects.toMatchObject({ status: 409, code: "JOB_ACTIVE" });
       expect(deleteObjSpy).not.toHaveBeenCalled();
 
-      // Count 1 -> tracksKey NOT deleted
+      // Count 1 -> proxyKey deleted, shared tracksKey/sourceKey/originalProxyKey NOT deleted
       vi.spyOn(jobRepository, "getActiveEditJob").mockResolvedValue(null);
       vi.spyOn(jobRepository, "countOtherJobsWithTracksKey").mockResolvedValue(1);
       await deleteJobById(jobId, userId);
       expect(deleteObjSpy).toHaveBeenCalledWith(UPLOADS_BUCKET, completedVideoJob.inputKey);
       expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, completedVideoJob.outputKey);
+      expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, proxyKey);
       expect(deleteObjSpy).not.toHaveBeenCalledWith(RESULTS_BUCKET, tracksKey);
       expect(deleteObjSpy).not.toHaveBeenCalledWith(RESULTS_BUCKET, sourceKey);
+      expect(deleteObjSpy).not.toHaveBeenCalledWith(RESULTS_BUCKET, originalProxyKey);
 
-      // Count 0 -> tracksKey and sourceKey ARE deleted
+      // Count 0 -> tracksKey, sourceKey, and originalProxyKey ARE deleted
       deleteObjSpy.mockClear();
       vi.spyOn(jobRepository, "countOtherJobsWithTracksKey").mockResolvedValue(0);
       await deleteJobById(jobId, userId);
+      expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, proxyKey);
       expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, tracksKey);
       expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, sourceKey);
+      expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, originalProxyKey);
     });
   });
 

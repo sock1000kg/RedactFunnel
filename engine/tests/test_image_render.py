@@ -65,8 +65,10 @@ def test_render_blur_pixelate_blackout(processor, sample_rgb_image_bytes):
         assert not np.array_equal(res_img[40:100, 40:100], orig_img[40:100, 40:100])
 
         if style == "blackout":
-            # For blackout with padding 0.0, pixels inside box should be strictly 0
-            assert np.all(res_img[40:100, 40:100] == 0)
+            # Face blackout uses an oval mask: center is strictly 0 while outer corners remain original.
+            assert np.all(res_img[70, 70] == 0)
+            for r, c in [(40, 40), (40, 99), (99, 40), (99, 99)]:
+                assert np.array_equal(res_img[r, c], orig_img[r, c])
 
 
 def test_render_empty_boxes(processor, sample_rgb_image_bytes):
@@ -128,9 +130,12 @@ def test_render_box_clamping_boundary(processor, sample_rgb_image_bytes):
     assert summary["boxes"] == 2
 
     res_img = cv2.imdecode(np.frombuffer(out_bytes, np.uint8), cv2.IMREAD_COLOR)
-    # Top-left clamped to [0, 0, 50, 50]
-    assert np.all(res_img[0:50, 0:50] == 0)
-    # Bottom-right clamped to [180, 170, 200, 200]
+    orig_img = cv2.imdecode(np.frombuffer(sample_rgb_image_bytes, np.uint8), cv2.IMREAD_COLOR)
+    # Top-left face box clamped to [0, 0, 50, 50] renders as oval: center is 0, outer corners stay original
+    assert np.all(res_img[25, 25] == 0)
+    for r, c in [(0, 0), (0, 49), (49, 0), (49, 49)]:
+        assert np.array_equal(res_img[r, c], orig_img[r, c])
+    # Bottom-right plate box clamped to [180, 170, 200, 200] renders as rect: all zeros
     assert np.all(res_img[170:200, 180:200] == 0)
 
 

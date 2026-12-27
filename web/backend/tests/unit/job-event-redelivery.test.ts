@@ -344,6 +344,11 @@ describe("Job Event Redelivery & Video Track List Unit Tests", () => {
       id: oldJobId,
       inputKey: `${batchId}/${oldJobId}/input.mp4`,
       outputKey: `${batchId}/${oldJobId}/result.mp4`,
+      resultSummary: {
+        tracksKey,
+        proxyKey: `${batchId}/${oldJobId}/proxy.mp4`,
+        originalProxyKey: `${batchId}/${oldJobId}/original-proxy.mp4`,
+      },
       status: JobStatus.COMPLETED,
     };
 
@@ -355,6 +360,7 @@ describe("Job Event Redelivery & Video Track List Unit Tests", () => {
       resultSummary: {
         video: sampleVideoMeta,
         tracksKey,
+        proxyKey: `${batchId}/${jobId}/proxy.mp4`,
         redactTrackIds: [1],
         customTracks: [],
         redaction: { style: "blur", strength: 15, padding: 0.1 },
@@ -386,8 +392,72 @@ describe("Job Event Redelivery & Video Track List Unit Tests", () => {
     await applyJobEvent(event);
 
     expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, oldJob.outputKey);
+    expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, oldJob.resultSummary.proxyKey);
+    expect(deleteObjSpy).not.toHaveBeenCalledWith(RESULTS_BUCKET, oldJob.resultSummary.originalProxyKey);
     expect(deleteObjSpy).toHaveBeenCalledWith(UPLOADS_BUCKET, oldJob.inputKey);
     expect(deleteJobSpy).toHaveBeenCalledWith(oldJobId);
     expect(clearSpy).toHaveBeenCalledWith(jobId);
+  });
+
+  it("deletes oldJob's proxyKey and leaves no stale proxyKey when edit completes without a new proxy", async () => {
+    const storedTracks = sampleTracks.map(({ boxes: _boxes, ...t }) => t);
+    const editJobRow = {
+      ...processingVideoJob,
+      replacesJobId: oldJobId,
+      resultSummary: {
+        video: sampleVideoMeta,
+        counts: sampleCounts,
+        tracks: storedTracks,
+        tracksKey,
+        originalProxyKey: `${batchId}/${oldJobId}/original-proxy.mp4`,
+      },
+    };
+    const oldJob = {
+      ...processingVideoJob,
+      id: oldJobId,
+      inputKey: `${batchId}/${oldJobId}/input.mp4`,
+      outputKey: `${batchId}/${oldJobId}/result.mp4`,
+      resultSummary: {
+        tracksKey,
+        proxyKey: `${batchId}/${oldJobId}/proxy.mp4`,
+        originalProxyKey: `${batchId}/${oldJobId}/original-proxy.mp4`,
+      },
+      status: JobStatus.COMPLETED,
+    };
+
+    vi.spyOn(jobRepository, "getJob").mockImplementation(async (id) => {
+      if (id === jobId) return editJobRow as any;
+      if (id === oldJobId) return oldJob as any;
+      return null;
+    });
+    vi.spyOn(storage, "statObject").mockResolvedValue(430000);
+    let savedState: any = null;
+    vi.spyOn(jobRepository, "updateJobState").mockImplementation(async (_id, state) => {
+      savedState = state;
+    });
+    const deleteObjSpy = vi.spyOn(storage, "deleteObject").mockResolvedValue();
+    vi.spyOn(jobRepository, "deleteJob").mockResolvedValue();
+    vi.spyOn(jobRepository, "clearJobReplacesJobId").mockResolvedValue();
+
+    await applyJobEvent({
+      jobId,
+      status: "COMPLETED",
+      progress: 100,
+      stage: "DONE",
+      resultSummary: {
+        video: sampleVideoMeta,
+        tracksKey,
+        redactTrackIds: [1],
+        customTracks: [],
+        redaction: { style: "blur", strength: 15, padding: 0.1 },
+        processingTimeMs: 3000,
+      } as any,
+      timestamp: new Date().toISOString(),
+    });
+
+    expect(savedState.resultSummary).not.toHaveProperty("proxyKey");
+    expect(savedState.resultSummary.originalProxyKey).toBe(oldJob.resultSummary.originalProxyKey);
+    expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, oldJob.resultSummary.proxyKey);
+    expect(deleteObjSpy).not.toHaveBeenCalledWith(RESULTS_BUCKET, oldJob.resultSummary.originalProxyKey);
   });
 });

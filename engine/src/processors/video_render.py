@@ -17,11 +17,14 @@ from .image_redact import InvalidInputFileError, TransientStorageError
 from .image_render import clamp_render_box
 from .video_redact import (
     CRF_MAP,
+    RESULT_PROXY_FILENAME,
     RESULTS_BUCKET,
     ProgressThrottler,
     VideoRedactProcessor,
     decode_track_boxes,
+    generate_and_upload_proxy,
     parse_redaction,
+    result_proxy_key,
     video_summary,
 )
 
@@ -181,17 +184,20 @@ class VideoRenderProcessor(BaseProcessor):
 
         throttler = ProgressThrottler(callback=progress_callback, min_interval_sec=2.0)
 
+        uploaded_proxy_key: Optional[str] = None
+
         with tempfile.TemporaryDirectory(dir=tempfile.gettempdir(), prefix="vid_render_") as work_dir:
             input_video_path, metadata, audio_path, _ = self.renderer._prepare_input(work_dir, input_bytes)
             output_video_path = os.path.join(work_dir, "output.mp4")
 
-            boxes_by_frame: Dict[int, List[List[int]]] = {}
+            boxes_by_frame: Dict[int, List[Tuple[List[int], str]]] = {}
             for track_entry in track_data.get("tracks", []):
                 if track_entry.get("trackId") in redact_id_set:
+                    track_label = str(track_entry.get("label", ""))
                     for row in track_entry.get("boxes", []):
                         frame_idx = int(row[0])
                         boxes_by_frame.setdefault(frame_idx, []).append(
-                            [int(row[1]), int(row[2]), int(row[3]), int(row[4])]
+                            ([int(row[1]), int(row[2]), int(row[3]), int(row[4])], track_label)
                         )
 
             normalized_custom_tracks: List[Dict[str, Any]] = []
@@ -205,7 +211,7 @@ class VideoRenderProcessor(BaseProcessor):
                     metadata.height,
                 )
                 for f, box in ct_boxes.items():
-                    boxes_by_frame.setdefault(f, []).append(box)
+                    boxes_by_frame.setdefault(f, []).append((box, CUSTOM_TRACK_LABEL))
                 normalized_custom_tracks.append(
                     {
                         "keyframes": [
@@ -249,6 +255,16 @@ class VideoRenderProcessor(BaseProcessor):
             with open(output_video_path, "rb") as f:
                 output_bytes = f.read()
 
+            if active_storage is not None and output_key:
+                uploaded_proxy_key = generate_and_upload_proxy(
+                    output_video_path,
+                    os.path.join(work_dir, RESULT_PROXY_FILENAME),
+                    active_storage,
+                    result_proxy_key(output_key),
+                    self.renderer.ffmpeg_bin,
+                    metadata.fps,
+                )
+
         processing_time_ms = int((time.monotonic() - start_time) * 1000)
 
         result_summary: Dict[str, Any] = {
@@ -263,5 +279,7 @@ class VideoRenderProcessor(BaseProcessor):
             },
             "processingTimeMs": processing_time_ms,
         }
+        if uploaded_proxy_key is not None:
+            result_summary["proxyKey"] = uploaded_proxy_key
 
         return output_bytes, result_summary, "video/mp4"

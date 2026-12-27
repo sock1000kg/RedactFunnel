@@ -155,7 +155,7 @@ describe("VideoResultViewer", () => {
     fireEvent.click(screen.getByRole("button", { name: /show original/i }));
     const switched = container.querySelector("video") as HTMLVideoElement;
     expect(switched.getAttribute("aria-label")).toMatch(/^Original/);
-    expect(usePresignedUrl).toHaveBeenCalledWith("/api/jobs/j1/original-url");
+    expect(usePresignedUrl).toHaveBeenCalledWith("/api/jobs/j1/original-url?proxy=1");
 
     // The new source reports its metadata: the player returns to where the user was.
     switched.currentTime = 0;
