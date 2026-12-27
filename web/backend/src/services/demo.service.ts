@@ -25,6 +25,12 @@ export type { DemoSnapshotBatch, DemoSnapshotFaceList, DemoSnapshotJob, DemoSnap
 
 const DEMO_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 };
 
+function extractResultSummaryKey(summary: Prisma.JsonValue | null, field: "tracksKey" | "sourceKey"): string | null {
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)) return null;
+  const value = (summary as Record<string, unknown>)[field];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 export interface DemoServiceDeps {
   prisma?: typeof prisma;
   storage?: typeof storage;
@@ -109,6 +115,8 @@ export async function snapshotDemoFromUser(
 
   const copyTasks: Array<{ bucket: string; sourceKey: string; destKey: string }> = [];
   const faceListKeyMap = new Map<string, string>();
+  const tracksKeyMap = new Map<string, string>();
+  const sourceKeyMap = new Map<string, string>();
 
   for (const list of faceLists) {
     for (const sourceKey of list.keys) {
@@ -136,6 +144,18 @@ export async function snapshotDemoFromUser(
         sourceKey: job.outputKey,
         destKey: `${snapshotPrefix}batches/${batch.id}/${job.id}/${posix.basename(job.outputKey)}`,
       });
+      const tracksKey = extractResultSummaryKey(job.resultSummary, "tracksKey");
+      if (tracksKey && !tracksKeyMap.has(tracksKey)) {
+        const destKey = `${snapshotPrefix}batches/${batch.id}/${job.id}/${posix.basename(tracksKey)}`;
+        copyTasks.push({ bucket: RESULTS_BUCKET, sourceKey: tracksKey, destKey });
+        tracksKeyMap.set(tracksKey, destKey);
+      }
+      const sourceKey = extractResultSummaryKey(job.resultSummary, "sourceKey");
+      if (sourceKey && !sourceKeyMap.has(sourceKey)) {
+        const destKey = `${snapshotPrefix}batches/${batch.id}/${job.id}/${posix.basename(sourceKey)}`;
+        copyTasks.push({ bucket: RESULTS_BUCKET, sourceKey: sourceKey, destKey });
+        sourceKeyMap.set(sourceKey, destKey);
+      }
     }
   }
 
@@ -189,12 +209,18 @@ export async function snapshotDemoFromUser(
       const outputFilename = posix.basename(job.outputKey);
       const inputDestKey = `${snapshotPrefix}batches/${batch.id}/${job.id}/${inputFilename}`;
       const outputDestKey = `${snapshotPrefix}batches/${batch.id}/${job.id}/${outputFilename}`;
+      const tracksKey = extractResultSummaryKey(job.resultSummary, "tracksKey");
+      const tracksDest = tracksKey ? tracksKeyMap.get(tracksKey) : undefined;
+      const sourceKey = extractResultSummaryKey(job.resultSummary, "sourceKey");
+      const sourceDest = sourceKey ? sourceKeyMap.get(sourceKey) : undefined;
 
       return {
         sourceJobId: job.id,
         originalFilename: job.originalFilename,
         inputSnapshotKey: copiedKeys.has(`${UPLOADS_BUCKET}/${inputDestKey}`) ? inputDestKey : null,
         outputSnapshotKey: copiedKeys.has(`${RESULTS_BUCKET}/${outputDestKey}`) ? outputDestKey : null,
+        tracksSnapshotKey: tracksDest && copiedKeys.has(`${RESULTS_BUCKET}/${tracksDest}`) ? tracksDest : null,
+        sourceSnapshotKey: sourceDest && copiedKeys.has(`${RESULTS_BUCKET}/${sourceDest}`) ? sourceDest : null,
         inputFilename,
         outputFilename,
         inputBytes: job.inputBytes,
@@ -291,6 +317,8 @@ export async function seedDemoAccount(
 
   const copyTasks: Array<{ bucket: string; sourceKey: string; destKey: string }> = [];
   const snapshotToRestoredKey = new Map<string, string>();
+  const restoredTracksMap = new Map<string, string>();
+  const restoredSourceMap = new Map<string, string>();
   const faceListRows: Prisma.FaceListCreateManyInput[] = [];
 
   for (const fl of manifest.faceLists) {
@@ -350,6 +378,32 @@ export async function seedDemoAccount(
       if (job.outputSnapshotKey) {
         copyTasks.push({ bucket: RESULTS_BUCKET, sourceKey: job.outputSnapshotKey, destKey: outputKey });
       }
+      if (job.tracksSnapshotKey && !restoredTracksMap.has(job.tracksSnapshotKey)) {
+        const restoredKey = `${newBatchId}/${newJobId}/${posix.basename(job.tracksSnapshotKey)}`;
+        copyTasks.push({ bucket: RESULTS_BUCKET, sourceKey: job.tracksSnapshotKey, destKey: restoredKey });
+        restoredTracksMap.set(job.tracksSnapshotKey, restoredKey);
+      }
+      if (job.sourceSnapshotKey && !restoredSourceMap.has(job.sourceSnapshotKey)) {
+        const restoredKey = `${newBatchId}/${newJobId}/${posix.basename(job.sourceSnapshotKey)}`;
+        copyTasks.push({ bucket: RESULTS_BUCKET, sourceKey: job.sourceSnapshotKey, destKey: restoredKey });
+        restoredSourceMap.set(job.sourceSnapshotKey, restoredKey);
+      }
+
+      let resultSummary = job.resultSummary;
+      if (resultSummary && typeof resultSummary === "object" && !Array.isArray(resultSummary)) {
+        const nextSummary: Record<string, unknown> = { ...(resultSummary as Record<string, unknown>) };
+        if (job.tracksSnapshotKey) {
+          nextSummary.tracksKey = restoredTracksMap.get(job.tracksSnapshotKey)!;
+        } else if ("tracksKey" in nextSummary) {
+          delete nextSummary.tracksKey;
+        }
+        if (job.sourceSnapshotKey) {
+          nextSummary.sourceKey = restoredSourceMap.get(job.sourceSnapshotKey)!;
+        } else if ("sourceKey" in nextSummary) {
+          delete nextSummary.sourceKey;
+        }
+        resultSummary = nextSummary as Prisma.JsonValue;
+      }
 
       jobRows.push({
         id: newJobId,
@@ -362,7 +416,7 @@ export async function seedDemoAccount(
         status: job.status,
         progress: job.progress,
         stage: job.stage,
-        resultSummary: toJsonInput(job.resultSummary),
+        resultSummary: toJsonInput(resultSummary),
         error: toJsonInput(job.error),
         whitelistRefs: job.whitelistRefs,
         replacesJobId: job.replacesSourceJobId ? (jobIdMap.get(job.replacesSourceJobId) ?? null) : null,

@@ -24,6 +24,8 @@ export const demoSnapshotJobSchema = z.object({
   originalFilename: z.string(),
   inputSnapshotKey: z.string().nullable(),
   outputSnapshotKey: z.string().nullable(),
+  tracksSnapshotKey: z.string().nullable().optional().default(null),
+  sourceSnapshotKey: z.string().nullable().optional().default(null),
   inputFilename: z.string(),
   outputFilename: z.string(),
   inputBytes: z.number().nullable(),
