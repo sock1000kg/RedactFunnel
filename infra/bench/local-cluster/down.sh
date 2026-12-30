@@ -57,6 +57,9 @@ if [ -f /usr/local/bin/k3s-uninstall.sh ]; then
   /usr/local/bin/k3s-uninstall.sh
 fi
 
+echo "==> Removing local benchmark hostPath data (/opt/imgproc/{postgresql,minio,nats})..."
+rm -rf /opt/imgproc/postgresql /opt/imgproc/minio /opt/imgproc/nats
+
 if [ -f "$KUBECONFIG" ]; then
   echo "==> Removing $KUBECONFIG..."
   rm -f "$KUBECONFIG"
