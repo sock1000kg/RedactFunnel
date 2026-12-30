@@ -257,12 +257,15 @@ class ImageRedactProcessor(BaseProcessor):
 
         # 3. Run YOLO inference
         try:
-            results = self.model.predict(
-                source=pil_img,
-                conf=floor,
-                imgsz=active_imgsz,
-                verbose=False,
-            )
+            predict_kwargs: Dict[str, Any] = {
+                "source": pil_img,
+                "conf": floor,
+                "imgsz": active_imgsz,
+                "verbose": False,
+            }
+            if getattr(self.model, "is_cuda", False):
+                predict_kwargs["auto_rect"] = False
+            results = self.model.predict(**predict_kwargs)
             result = results[0]
         except Exception as e:
             logger.exception(f"YOLO inference failed: {e}")

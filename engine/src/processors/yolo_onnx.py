@@ -127,15 +127,20 @@ def _letterbox(
     img_rgb: np.ndarray,
     new_shape: tuple[int, int],
     stride: int = 32,
+    auto: bool = True,
 ) -> tuple[np.ndarray, float, float, float]:
-    """Resize and pad ``img_rgb`` matching Ultralytics ``LetterBox(auto=True, stride=32)``."""
+    """Resize and pad ``img_rgb`` matching Ultralytics ``LetterBox(auto=..., stride=32)``."""
     h, w = img_rgb.shape[:2]
     target_h, target_w = new_shape
     r = min(target_h / h, target_w / w)
     new_unpad_w = int(round(w * r))
     new_unpad_h = int(round(h * r))
-    dw = float((target_w - new_unpad_w) % stride) * 0.5
-    dh = float((target_h - new_unpad_h) % stride) * 0.5
+    if auto:
+        dw = float((target_w - new_unpad_w) % stride) * 0.5
+        dh = float((target_h - new_unpad_h) % stride) * 0.5
+    else:
+        dw = float(target_w - new_unpad_w) * 0.5
+        dh = float(target_h - new_unpad_h) * 0.5
 
     if (w, h) != (new_unpad_w, new_unpad_h):
         resized = cv2.resize(img_rgb, (new_unpad_w, new_unpad_h), interpolation=cv2.INTER_LINEAR)
@@ -192,6 +197,7 @@ class OnnxYoloDetector:
     def __init__(self, model_path: str, device: Optional[str] = None) -> None:
         self.model_path = model_path
         self.session = create_session(model_path, device=device)
+        self.is_cuda: bool = "CUDAExecutionProvider" in self.session.get_providers()
         self.input_name = self.session.get_inputs()[0].name
         meta_map = self.session.get_modelmeta().custom_metadata_map or {}
         self.names: dict[int, str] = _parse_names_metadata(meta_map.get("names"))
@@ -203,12 +209,13 @@ class OnnxYoloDetector:
         imgsz: int = 1280,
         iou: float = 0.7,
         verbose: bool = False,
+        auto_rect: bool = True,
     ) -> list[DetectionResult]:
         del verbose  # Kept for drop-in compatibility with Ultralytics .predict() callers.
         img, swap_rb = _to_bgr_or_rgb(source)
         orig_h, orig_w = img.shape[:2]
 
-        padded, r, pad_w, pad_h = _letterbox(img, (imgsz, imgsz), stride=32)
+        padded, r, pad_w, pad_h = _letterbox(img, (imgsz, imgsz), stride=32, auto=auto_rect)
         blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=swap_rb, crop=False)
         raw = self.session.run(None, {self.input_name: blob})[0]
 

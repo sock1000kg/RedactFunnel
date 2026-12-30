@@ -167,3 +167,78 @@ def test_create_session_gpu_raises_on_silent_cpu_fallback(monkeypatch):
 
     with pytest.raises(RuntimeError, match="CUDAExecutionProvider failed to initialize"):
         ort_helper.create_session("dummy.onnx", device="gpu")
+
+
+def _make_session_options_spy(monkeypatch):
+    captured = {"config_entries": {}}
+
+    class _SpySessionOptions:
+        def __init__(self):
+            self.intra_op_num_threads = None
+            self.inter_op_num_threads = None
+            self.graph_optimization_level = None
+
+        def add_session_config_entry(self, key, value):
+            captured["config_entries"][key] = value
+
+    class _DummySession:
+        def __init__(self, model_path, sess_options=None, providers=None):
+            captured["opts"] = sess_options
+            captured["providers"] = [
+                p[0] if isinstance(p, tuple) else p for p in (providers or [])
+            ]
+
+        def get_providers(self):
+            return captured["providers"]
+
+    monkeypatch.setattr(ort_helper.ort, "SessionOptions", _SpySessionOptions)
+    monkeypatch.setattr(ort_helper.ort, "InferenceSession", _DummySession)
+    monkeypatch.setattr(ort_helper, "preload_gpu_dlls", lambda: None)
+    return captured
+
+
+def test_create_session_cuda_defaults_single_thread_and_disables_spinning(monkeypatch):
+    captured = _make_session_options_spy(monkeypatch)
+    monkeypatch.setattr(
+        ort_helper,
+        "resolve_providers",
+        lambda device=None: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+    )
+
+    ort_helper.create_session("dummy.onnx", device="gpu")
+
+    assert captured["opts"].intra_op_num_threads == 1
+    assert captured["config_entries"] == {
+        "session.intra_op.allow_spinning": "0",
+        "session.inter_op.allow_spinning": "0",
+    }
+
+
+def test_create_session_cpu_defaults_two_threads_without_disabling_spinning(monkeypatch):
+    captured = _make_session_options_spy(monkeypatch)
+    monkeypatch.setattr(
+        ort_helper,
+        "resolve_providers",
+        lambda device=None: ["CPUExecutionProvider"],
+    )
+
+    ort_helper.create_session("dummy.onnx", device="cpu")
+
+    assert captured["opts"].intra_op_num_threads == 2
+    assert captured["config_entries"] == {}
+
+
+@pytest.mark.parametrize(
+    "providers,device",
+    [
+        (["CPUExecutionProvider"], "cpu"),
+        (["CUDAExecutionProvider", "CPUExecutionProvider"], "gpu"),
+    ],
+)
+def test_create_session_respects_explicit_intra_op_num_threads(monkeypatch, providers, device):
+    captured = _make_session_options_spy(monkeypatch)
+    monkeypatch.setattr(ort_helper, "resolve_providers", lambda device=None: providers)
+
+    ort_helper.create_session("dummy.onnx", device=device, intra_op_num_threads=4)
+
+    assert captured["opts"].intra_op_num_threads == 4

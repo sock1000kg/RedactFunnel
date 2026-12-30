@@ -10,7 +10,12 @@ from PIL import Image
 import pytest
 
 from src.processors.bytetrack import ByteTrack
-from src.processors.yolo_onnx import DetectionBoxes, OnnxYoloDetector
+from src.processors.yolo_onnx import (
+    DetectionBoxes,
+    OnnxYoloDetector,
+    _letterbox,
+    _unletterbox_and_clip,
+)
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 YOLO26N_ONNX = MODELS_DIR / "yolo26n-1280-e5-dashcam-clean.onnx"
@@ -159,6 +164,9 @@ def test_onnx_yolo_detector_raw_decode_class_aware_nms() -> None:
         def get_inputs(self):
             return [_FakeInput()]
 
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
         def get_modelmeta(self):
             return _FakeMeta()
 
@@ -210,6 +218,9 @@ def test_onnx_yolo_detector_blob_from_image_parity() -> None:
         def get_inputs(self):
             return [_FakeInput()]
 
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
         def get_modelmeta(self):
             return _FakeMeta()
 
@@ -250,6 +261,9 @@ def test_onnx_yolo_detector_bgr_ndarray_matches_rgb_pil() -> None:
         def get_inputs(self):
             return [_FakeInput()]
 
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
         def get_modelmeta(self):
             return _FakeMeta()
 
@@ -268,4 +282,54 @@ def test_onnx_yolo_detector_bgr_ndarray_matches_rgb_pil() -> None:
     np.testing.assert_array_equal(res_pil.xyxy, res_bgr.xyxy)
     np.testing.assert_array_equal(res_pil.conf, res_bgr.conf)
     np.testing.assert_array_equal(res_pil.cls, res_bgr.cls)
+
+
+@pytest.mark.parametrize("orig_hw", [(720, 1280), (1920, 1080), (600, 900)])
+def test_letterbox_auto_false_produces_exact_square_and_roundtrips(orig_hw: tuple[int, int]) -> None:
+    orig_h, orig_w = orig_hw
+    img = np.zeros((orig_h, orig_w, 3), dtype=np.uint8)
+    padded, r, pad_w, pad_h = _letterbox(img, (1280, 1280), stride=32, auto=False)
+
+    assert padded.shape == (1280, 1280, 3)
+
+    orig_box = np.array([[50.0, 40.0, orig_w - 50.0, orig_h - 40.0]], dtype=np.float32)
+    letterboxed_box = orig_box.copy()
+    letterboxed_box[:, [0, 2]] = letterboxed_box[:, [0, 2]] * r + pad_w
+    letterboxed_box[:, [1, 3]] = letterboxed_box[:, [1, 3]] * r + pad_h
+
+    recovered = _unletterbox_and_clip(letterboxed_box, r, pad_w, pad_h, orig_w, orig_h)
+    np.testing.assert_allclose(recovered, orig_box, atol=1e-4)
+
+
+def test_onnx_yolo_detector_predict_auto_rect_false_feeds_square_tensor() -> None:
+    captured: dict[str, np.ndarray] = {}
+
+    class _FakeInput:
+        name = "images"
+
+    class _FakeMeta:
+        custom_metadata_map = {"names": "{0: 'Human face', 1: 'Vehicle registration plate'}"}
+
+    class _FakeSession:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def get_providers(self):
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+        def get_modelmeta(self):
+            return _FakeMeta()
+
+        def run(self, _outputs, feed):
+            captured["blob"] = feed["images"]
+            return [np.empty((1, 0, 6), dtype=np.float32)]
+
+    with patch("src.processors.yolo_onnx.create_session", return_value=_FakeSession()):
+        detector = OnnxYoloDetector("fake.onnx")
+
+    assert detector.is_cuda is True
+    landscape = np.zeros((720, 1280, 3), dtype=np.uint8)
+    detector.predict(landscape, conf=0.25, imgsz=1280, auto_rect=False)
+
+    assert captured["blob"].shape == (1, 3, 1280, 1280)
 

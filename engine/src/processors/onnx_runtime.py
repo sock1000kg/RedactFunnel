@@ -87,17 +87,24 @@ def is_cuda_active(
 def create_session(
     model_path: str,
     device: str | None = None,
-    intra_op_num_threads: int = 2,
+    intra_op_num_threads: int | None = None,
     inter_op_num_threads: int = 1,
 ) -> ort.InferenceSession:
     """Create an optimized ONNX Runtime InferenceSession for ``model_path``."""
+    providers = resolve_providers(device)
+    use_cuda = "CUDAExecutionProvider" in providers
+
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = intra_op_num_threads
+    opts.intra_op_num_threads = (
+        (1 if use_cuda else 2) if intra_op_num_threads is None else intra_op_num_threads
+    )
     opts.inter_op_num_threads = inter_op_num_threads
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-    providers = resolve_providers(device)
-    if "CUDAExecutionProvider" in providers:
+    if use_cuda:
+        if hasattr(opts, "add_session_config_entry"):
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
         preload_gpu_dlls()
     session_providers = [
         ("CUDAExecutionProvider", _CUDA_PROVIDER_OPTIONS)
