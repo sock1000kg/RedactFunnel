@@ -2,24 +2,24 @@
 
 | Run | Mode | Dataset | Imgsz | Preload | Range | Images | Failed | Throughput (img/min) | Drain Throughput (img/min) | Thpt/Worker (img/min) | E2E Latency p50 | E2E Latency p95 | Proc Time p50 | Proc Time p95 | Peak CPU | Avg CPU/Worker | CPU (counters) | Peak RAM | Cold Start | Time back to min |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `yolo26s-1280-e5-dashcam/20261122-184107-fixed-3w-preload-maxprivacy-web4cpu` | Fixed | max | 1280px | yes | 3 | 3726 | 0 | **965.28** | **1232.43** | 321.76 | 120.66s | 182.08s | 103ms | 242ms | 930m | 895m | 898m | 1350MiB | - | - |
-| `yolo26s-1280-e5-dashcam/20261122-184540-fixed-3w-preload-maxprivacy-wlface-web4cpu` | Fixed | max | 1280px | yes | 3 | 3726 | 0 | **247.99** | **262.32** | 82.66 | 537.54s | 773.98s | 314ms | 1760ms | 1004m | 929m | 324m | 1532MiB | - | - |
-| `yolo26s-1280-e5-dashcam/20261122-190132-fixed-3w-preload-maxprivacy-wlplate-web4cpu` | Fixed | max | 1280px | yes | 3 | 3726 | 0 | **289.45** | **309.23** | 96.48 | 242.44s | 609.05s | 106ms | 2193ms | 1006m | 982m | 981m | 1464MiB | - | - |
-| `yolo26s-1280-e5-dashcam/20261122-192020-fixed-3w-maxprivacy-web500m` | Fixed | max | 1280px | no | 3 | 3726 | 0 | **1005.51** | **1018.97** | 335.17 | 89.33s | 95.36s | 104ms | 244ms | 927m | 736m | 735m | 1376MiB | - | - |
-| `yolo26s-1280-e5-dashcam/20261122-192819-fixed-3w-maxprivacy-web2cpu` | Fixed | max | 1280px | no | 3 | 3726 | 0 | **1173.91** | **1179.83** | 391.30 | 61.47s | 108.57s | 103ms | 254ms | 954m | 759m | 839m | 1347MiB | - | - |
-| `yolo26s-1280-e5-dashcam/20261122-193250-fixed-3w-maxprivacy` | Fixed | max | 1280px | no | 3 | 3726 | 0 | **1196.87** | **1207.60** | 398.96 | 58.20s | 100.68s | 102ms | 244ms | 920m | 841m | 839m | 1331MiB | - | - |
-| `yolo26s-1280-e5-dashcam/20261122-225610-autoscale-0-3-maxprivacy` | Autoscale | max | 1280px | no | 0→3 | 3726 | 0 | **1015.44** | **1079.65** | 338.48 | 98.26s | 134.56s | 103ms | 258ms | 948m | 592m | 592m (sampled) | 1338MiB | 11.2s | 118.0s |
+| `yolo26s-1280-e5-dashcam-clean/20261230-153527-fixed-3w-maxprivacy` | Fixed | max | 1280px | no | 3 | 3726 | 0 | **897.16** | **903.97** | 299.05 | 81.65s | 145.37s | 143ms | 309ms | 939m | 840m | 847m | 994MiB | - | - |
+| `yolo26s-1280-e5-dashcam-clean/20261230-154032-autoscale-0-3-maxprivacy` | Autoscale | max | 1280px | no | 0→3 | 3726 | 0 | **825.77** | **866.83** | 275.26 | 99.86s | 163.59s | 142ms | 313ms | 941m | 637m | 637m (sampled) | 1048MiB | 10.8s | 116.1s |
+| `yolo26s-1280-e5-dashcam-clean/20261230-160634-fixed-3w-preload-maxprivacy-web4cpu` | Fixed | max | 1280px | yes | 3 | 3726 | 0 | **739.57** | **930.63** | 246.52 | 158.08s | 240.89s | 144ms | 300ms | 948m | 901m | 885m | 1014MiB | - | - |
+| `yolo26s-1280-e5-dashcam-clean/20261230-161229-fixed-3w-preload-maxprivacy-wlface-web4cpu` | Fixed | max | 1280px | yes | 3 | 3726 | 0 | **320.75** | **353.07** | 106.92 | 455.66s | 631.61s | 255ms | 1244ms | 999m | 968m | 965m | 1161MiB | - | - |
+| `yolo26s-1280-e5-dashcam-clean/20261230-162448-fixed-3w-preload-maxprivacy-wlplate-web4cpu` | Fixed | max | 1280px | yes | 3 | 3726 | 0 | **697.37** | **853.42** | 232.46 | 165.60s | 258.22s | 150ms | 350ms | 963m | 916m | 914m | 1190MiB | - | - |
+| `yolo26s-1280-e5-dashcam-clean/20261230-163631-fixed-3w-maxprivacy-web500m` | Fixed | max | 1280px | no | 3 | 3726 | 0 | **755.99** | **765.68** | 252.00 | 124.11s | 133.78s | 148ms | 314ms | 956m | 758m | 744m | 977MiB | - | - |
+| `yolo26s-1280-e5-dashcam-clean/20261230-164637-fixed-3w-maxprivacy-web2cpu` | Fixed | max | 1280px | no | 3 | 3726 | 0 | **897.31** | **909.54** | 299.10 | 83.97s | 151.43s | 143ms | 311ms | 955m | 854m | 864m | 1009MiB | - | - |
 
 ### Processing time by subset
 
 | Run | Dataset | WIDER (faces) images | WIDER p50 | WIDER p95 | VN plates images | VN p50 | VN p95 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `yolo26s-1280-e5-dashcam/20261122-184107-fixed-3w-preload-maxprivacy-web4cpu` | max | 70 | 105ms | 320ms | 30 | 106ms | 148ms |
-| `yolo26s-1280-e5-dashcam/20261122-184540-fixed-3w-preload-maxprivacy-wlface-web4cpu` | max | 70 | 383ms | 2045ms | 30 | 129ms | 402ms |
-| `yolo26s-1280-e5-dashcam/20261122-190132-fixed-3w-preload-maxprivacy-wlplate-web4cpu` | max | 70 | 94ms | 1008ms | 30 | 1702ms | 3551ms |
-| `yolo26s-1280-e5-dashcam/20261122-192020-fixed-3w-maxprivacy-web500m` | max | 70 | 110ms | 350ms | 30 | 100ms | 160ms |
-| `yolo26s-1280-e5-dashcam/20261122-192819-fixed-3w-maxprivacy-web2cpu` | max | 70 | 106ms | 352ms | 30 | 97ms | 165ms |
-| `yolo26s-1280-e5-dashcam/20261122-193250-fixed-3w-maxprivacy` | max | 70 | 108ms | 240ms | 30 | 84ms | 158ms |
-| `yolo26s-1280-e5-dashcam/20261122-225610-autoscale-0-3-maxprivacy` | max | 70 | 101ms | 289ms | 30 | 105ms | 159ms |
+| `yolo26s-1280-e5-dashcam-clean/20261230-153527-fixed-3w-maxprivacy` | max | 70 | 146ms | 346ms | 30 | 126ms | 186ms |
+| `yolo26s-1280-e5-dashcam-clean/20261230-154032-autoscale-0-3-maxprivacy` | max | 70 | 133ms | 404ms | 30 | 132ms | 193ms |
+| `yolo26s-1280-e5-dashcam-clean/20261230-160634-fixed-3w-preload-maxprivacy-web4cpu` | max | 70 | 138ms | 404ms | 30 | 134ms | 198ms |
+| `yolo26s-1280-e5-dashcam-clean/20261230-161229-fixed-3w-preload-maxprivacy-wlface-web4cpu` | max | 70 | 279ms | 1397ms | 30 | 174ms | 308ms |
+| `yolo26s-1280-e5-dashcam-clean/20261230-162448-fixed-3w-preload-maxprivacy-wlplate-web4cpu` | max | 70 | 153ms | 354ms | 30 | 197ms | 353ms |
+| `yolo26s-1280-e5-dashcam-clean/20261230-163631-fixed-3w-maxprivacy-web500m` | max | 70 | 146ms | 370ms | 30 | 154ms | 210ms |
+| `yolo26s-1280-e5-dashcam-clean/20261230-164637-fixed-3w-maxprivacy-web2cpu` | max | 70 | 150ms | 440ms | 30 | 142ms | 187ms |
 
 > **Note (CPU)**: `CPU (counters)` = Δ`container_cpu_usage_seconds_total` / window per worker (workers present at the start and the end of the run); `(sampled)` = `kubectl top` average.
