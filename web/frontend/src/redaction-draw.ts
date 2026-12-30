@@ -41,13 +41,9 @@ export function drawRedaction(
     return;
   }
 
-  const isOval = shape === "oval";
-  if (isOval) {
-    context.save();
-  }
-
+  context.save();
   try {
-    if (isOval) {
+    if (shape === "oval") {
       context.beginPath();
       context.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2);
       context.clip();
@@ -72,14 +68,10 @@ export function drawRedaction(
     if (!temporaryContext) return;
     temporaryContext.imageSmoothingEnabled = true;
     temporaryContext.drawImage(context.canvas, x, y, width, height, 0, 0, temporary.width, temporary.height);
-    context.save();
     context.imageSmoothingEnabled = false;
     context.drawImage(temporary, 0, 0, temporary.width, temporary.height, x, y, width, height);
-    context.restore();
   } finally {
-    if (isOval) {
-      context.restore();
-    }
+    context.restore();
   }
 }
 
