@@ -79,7 +79,7 @@ TEST_UUID="$(date +%s)-$$"
 TEST_KEY="smoke-$TEST_UUID/hello.txt"
 TEST_BODY="hello imgproc $TEST_UUID"
 
-POD_OVERRIDES='{"spec":{"nodeSelector":{"kubernetes.io/hostname":"home-server"}}}'
+POD_OVERRIDES='{"spec":{"nodeSelector":{"node-role.kubernetes.io/workload":"true"}}}'
 
 secret_value() {
   local secret="$1" key="$2"

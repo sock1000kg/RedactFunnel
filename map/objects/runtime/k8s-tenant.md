@@ -10,16 +10,16 @@ entity: infra/app/kustomization.yaml
 
 # K8sTenant (`imgproc` namespace)
 
-Kustomize + Helm deployment of RedactFunnel on the **Lab-sock** k3s cluster (`home-server`, 2C/4T, 12 GB RAM, HDD).
+Kustomize + Helm deployment of RedactFunnel on the **Lab-sock** k3s cluster (nodes labeled `node-role.kubernetes.io/workload: "true"`, manual `/opt/imgproc` PVs).
 
 ## Why this shape
 
-`infra/app` is a single-namespace tenant (`imgproc`) that plugs into the lab's existing Traefik Gateway API, `cloudflared` tunnel, `sealed-secrets` controller, and VictoriaMetrics stack without modifying shared cluster services; `verify-render.sh` enforces steady-state memory limits (<= 2560 Mi).
+`infra/app` is a single-namespace tenant (`imgproc`) that plugs into the lab's existing Traefik Gateway API, `cloudflared` tunnel, `sealed-secrets` controller, and VictoriaMetrics stack without modifying shared cluster services; `verify-render.sh` checks core render, security, and runtime invariants.
 
 ## Shape
 
 - Workloads (`infra/app/`): `web/` (`deployment`, `service`, `route`, `demo-configmap`, `demo-reset-cronjob`), `engine-workers/` (`image-worker`, `video-worker`, `scaledobjects`), `postgresql/` (Bitnami 18.6.0), `nats/` (JetStream + `nats-setup` Job), `minio/` (custom image + `minio-setup` Job + `blob-imgproc` HTTPRoute), `sealed-secret.yaml`.
-- GPU overlay (`infra/overlays/gpu/`): Kustomize overlay targeting `../../app` that swaps engine workers to `:main-gpu`, sets `DEVICE=gpu`, `YOLO_IMGSZ=1280`, `nvidia.com/gpu: "1"`, `runtimeClassName: nvidia`, and removes the `home-server` `nodeSelector` pin.
+- GPU overlay (`infra/overlays/gpu/`): Kustomize overlay targeting `../../app` that swaps engine workers to `:main-gpu`, sets `DEVICE=gpu`, `YOLO_IMGSZ=1280`, `nvidia.com/gpu: "1"`, `runtimeClassName: nvidia`, and removes the `node-role.kubernetes.io/workload` `nodeSelector` pin.
 - Cluster-wide KEDA install: `infra/cluster/keda/`.
 - Scripts: `infra/deploy.sh [cluster|app] [--runtime cpu|gpu]` (also `RUNTIME=cpu|gpu`), `infra/seal.sh`, `infra/verify-render.sh`, `infra/smoke-test.sh`.
 - Shared demo email: `ConfigMap/web-demo-config` (`DEMO_USER_USERNAME: demo`) referenced by both `deployment/web` and `cronjob/web-demo-reset`.

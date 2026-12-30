@@ -9,7 +9,10 @@ spec:
       runtimeClassName: nvidia
       containers:
         - name: image-worker
+          image: socknot1000kg/imgproc-engine:main-gpu
           env:
+            - name: DEVICE
+              value: "gpu"
             - name: NVIDIA_VISIBLE_DEVICES
               value: "all"
             - name: NVIDIA_DRIVER_CAPABILITIES

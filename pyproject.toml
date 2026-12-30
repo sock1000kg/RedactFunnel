@@ -58,3 +58,6 @@ exclude = [
     "dist",
     "infra",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["engine/tests", "engine/training"]
