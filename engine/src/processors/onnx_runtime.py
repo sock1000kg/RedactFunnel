@@ -15,6 +15,7 @@ from src.config import settings
 logger = logging.getLogger(__name__)
 
 GPU_PROVIDERS: tuple[str, ...] = ("CUDAExecutionProvider",)
+_CUDA_PROVIDER_OPTIONS: dict[str, str] = {"cudnn_conv_algo_search": "HEURISTIC"}
 _VALID_DEVICES: frozenset[str] = frozenset({"auto", "cpu", "gpu"})
 _gpu_dlls_preloaded = False
 
@@ -95,10 +96,16 @@ def create_session(
     providers = resolve_providers(device)
     if "CUDAExecutionProvider" in providers:
         _preload_gpu_dlls()
+    session_providers = [
+        ("CUDAExecutionProvider", _CUDA_PROVIDER_OPTIONS)
+        if p == "CUDAExecutionProvider"
+        else p
+        for p in providers
+    ]
     session = ort.InferenceSession(
         model_path,
         sess_options=opts,
-        providers=providers,
+        providers=session_providers,
     )
     logger.info(
         "Created ONNX Runtime session for %s with providers=%s",

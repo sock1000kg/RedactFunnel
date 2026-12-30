@@ -202,7 +202,7 @@ class OnnxYoloDetector:
         orig_h, orig_w = img_rgb.shape[:2]
 
         padded, r, pad_w, pad_h = _letterbox(img_rgb, (imgsz, imgsz), stride=32)
-        blob = np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32) / 255.0
+        blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=False, crop=False)
         raw = self.session.run(None, {self.input_name: blob})[0]
 
         if raw.ndim == 3 and raw.shape[0] == 1:

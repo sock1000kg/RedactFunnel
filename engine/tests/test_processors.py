@@ -196,3 +196,29 @@ def test_track_manager_get_active_redaction_targets():
         [10, 10, 60, 60],
         [100, 100, 200, 140],
     ]
+
+
+def test_oval_mask_cached_readonly_and_uint16_blend_parity():
+    import numpy as np
+    from src.processors.base import _oval_mask, apply_redaction_style
+
+    m1 = _oval_mask(80, 60)
+    m2 = _oval_mask(80, 60)
+    assert m1 is m2
+    assert m1.dtype == np.uint16
+    assert m1.flags.writeable is False
+
+    rng = np.random.default_rng(7)
+    roi = rng.integers(0, 256, size=(80, 60, 3), dtype=np.uint8)
+    redacted = np.zeros_like(roi)
+
+    actual = apply_redaction_style(roi, style="blackout", shape="oval")
+
+    alpha = m1.astype(np.float32)[..., np.newaxis] / 255.0
+    expected = np.clip(
+        redacted.astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha),
+        0,
+        255,
+    ).astype(np.uint8)
+
+    assert np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16))) <= 1

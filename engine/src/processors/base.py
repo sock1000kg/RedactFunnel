@@ -2,6 +2,7 @@
 import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Tuple, Dict, Any, Optional, Callable
 import cv2
 import numpy as np
@@ -161,6 +162,28 @@ def redaction_shape_for_label(label: Optional[str]) -> str:
     return "oval" if (label or "").strip().lower() == "face" else "rect"
 
 
+@lru_cache(maxsize=256)
+def _oval_mask(h: int, w: int) -> np.ndarray:
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.ellipse(
+        mask,
+        (w // 2, h // 2),
+        (max(1, w // 2), max(1, h // 2)),
+        0,
+        0,
+        360,
+        255,
+        thickness=-1,
+        lineType=cv2.LINE_AA,
+    )
+    if min(w, h) >= 16:
+        feather = max(3, int(round(min(w, h) * 0.08)) | 1)
+        mask = cv2.GaussianBlur(mask, (feather, feather), 0)
+    mask_u16 = mask.astype(np.uint16)
+    mask_u16.setflags(write=False)
+    return mask_u16
+
+
 def apply_redaction_style(
     roi: np.ndarray,
     style: str,
@@ -208,29 +231,10 @@ def apply_redaction_style(
     if shape != "oval":
         return redacted
 
-    mask = np.zeros((h, w), dtype=np.uint8)
-    cv2.ellipse(
-        mask,
-        (w // 2, h // 2),
-        (max(1, w // 2), max(1, h // 2)),
-        0,
-        0,
-        360,
-        255,
-        thickness=-1,
-        lineType=cv2.LINE_AA,
-    )
-    if min(w, h) >= 16:
-        feather = max(3, int(round(min(w, h) * 0.08)) | 1)
-        mask = cv2.GaussianBlur(mask, (feather, feather), 0)
-    alpha = mask.astype(np.float32) / 255.0
+    m = _oval_mask(h, w)
     if roi.ndim == 3:
-        alpha = alpha[..., np.newaxis]
-    return np.clip(
-        redacted.astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha),
-        0,
-        255,
-    ).astype(np.uint8)
+        m = m[..., np.newaxis]
+    return ((redacted.astype(np.uint16) * m + roi.astype(np.uint16) * (255 - m) + 127) // 255).astype(np.uint8)
 
 
 class BaseProcessor(ABC):

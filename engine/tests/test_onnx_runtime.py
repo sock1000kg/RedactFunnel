@@ -119,3 +119,29 @@ def test_create_session_preloads_dlls_only_for_cuda(monkeypatch):
     ort_helper.create_session("dummy.onnx", device="gpu")
     ort_helper.create_session("dummy.onnx", device="gpu")
     assert len(calls) == 1
+
+
+def test_create_session_sets_cuda_heuristic_option(monkeypatch):
+    captured = {}
+
+    class _DummySession:
+        def __init__(self, model_path, sess_options=None, providers=None):
+            captured["providers"] = providers
+
+        def get_providers(self):
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    monkeypatch.setattr(ort_helper.ort, "InferenceSession", _DummySession)
+    monkeypatch.setattr(ort_helper, "_preload_gpu_dlls", lambda: None)
+    monkeypatch.setattr(
+        ort_helper,
+        "resolve_providers",
+        lambda device=None: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+    )
+
+    ort_helper.create_session("dummy.onnx", device="gpu")
+
+    assert captured["providers"] == [
+        ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC"}),
+        "CPUExecutionProvider",
+    ]

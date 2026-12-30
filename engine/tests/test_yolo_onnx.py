@@ -192,3 +192,41 @@ def test_onnx_yolo_detector_raw_decode_class_aware_nms() -> None:
     classes_and_confs = sorted((int(c), round(float(s), 2)) for c, s in zip(boxes.cls, boxes.conf))
     assert classes_and_confs == [(0, 0.90), (1, 0.80)]
 
+
+def test_onnx_yolo_detector_blob_from_image_parity() -> None:
+    """cv2.dnn.blobFromImage preprocessing matches float32 transpose/divide within 1e-6."""
+    rng = np.random.default_rng(123)
+    rgb = rng.integers(0, 256, size=(480, 640, 3), dtype=np.uint8)
+    expected_blob = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], dtype=np.float32) / 255.0
+    captured: dict[str, np.ndarray] = {}
+
+    class _FakeInput:
+        name = "images"
+
+    class _FakeMeta:
+        custom_metadata_map = {"names": "{0: 'Human face', 1: 'Vehicle registration plate'}"}
+
+    class _FakeSession:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def get_modelmeta(self):
+            return _FakeMeta()
+
+        def run(self, _outputs, feed):
+            captured["blob"] = feed["images"]
+            return [np.empty((1, 0, 6), dtype=np.float32)]
+
+    with patch("src.processors.yolo_onnx.create_session", return_value=_FakeSession()):
+        detector = OnnxYoloDetector("fake.onnx")
+
+    # PIL RGB image at matching shape avoids resize/padding so rgb == padded.
+    pil_img = Image.fromarray(rgb, mode="RGB")
+    detector.predict(pil_img, conf=0.25, imgsz=640)
+
+    blob = captured["blob"]
+    assert blob.shape == (1, 3, 480, 640)
+    assert blob.dtype == np.float32
+    assert blob.flags["C_CONTIGUOUS"]
+    np.testing.assert_allclose(blob, expected_blob, atol=1e-6)
+
