@@ -33,19 +33,19 @@ EOF
 CPU_MODE=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --cpu)
-      CPU_MODE=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "ERROR: Unknown option: $1" >&2
-      usage >&2
-      exit 1
-      ;;
+  --cpu)
+    CPU_MODE=1
+    shift
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "ERROR: Unknown option: $1" >&2
+    usage >&2
+    exit 1
+    ;;
   esac
 done
 
@@ -70,12 +70,6 @@ INVOKING_GROUP="$(id -gn "$INVOKING_USER")"
 KUBECONFIG="$INVOKING_HOME/.kube/bench-local.yaml"
 KUBE_CONTEXT="bench-local"
 
-# Safety check: ensure we never touch the lab 'default' context
-if [ "$KUBE_CONTEXT" = "default" ]; then
-  echo "ERROR: Refusing to run with context 'default'! The lab context must never be modified." >&2
-  exit 1
-fi
-
 KUBECTL_CMD=(kubectl --kubeconfig "$KUBECONFIG" --context "$KUBE_CONTEXT")
 
 # -----------------------------------------------------------------------------
@@ -86,8 +80,8 @@ if [ "$CPU_MODE" -eq 0 ]; then
     echo "==> NVIDIA Container Toolkit not found. Installing from official repository..."
     mkdir -p /usr/share/keyrings /etc/apt/sources.list.d
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor --yes -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-    curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | \
-      sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | \
+    curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list |
+      sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' |
       tee /etc/apt/sources.list.d/nvidia-container-toolkit.list >/dev/null
     apt-get update
     apt-get install -y nvidia-container-toolkit
@@ -102,11 +96,11 @@ fi
 # -----------------------------------------------------------------------------
 if ! command -v k3s >/dev/null 2>&1; then
   echo "==> Installing k3s ($K3S_VERSION) without systemd..."
-  curl -sfL https://get.k3s.io | \
+  curl -sfL https://get.k3s.io |
     INSTALL_K3S_SKIP_ENABLE=true \
-    INSTALL_K3S_SKIP_START=true \
-    INSTALL_K3S_VERSION="$K3S_VERSION" \
-    sh -
+      INSTALL_K3S_SKIP_START=true \
+      INSTALL_K3S_VERSION="$K3S_VERSION" \
+      sh -
 else
   echo "==> k3s is already installed."
 fi
@@ -115,7 +109,7 @@ fi
 if ! pgrep -f "k3s server" >/dev/null 2>&1; then
   echo "==> Starting k3s server in background (detached, logs to /var/log/k3s-bench.log)..."
   mkdir -p /var/log
-  setsid nohup k3s server > /var/log/k3s-bench.log 2>&1 &
+  setsid nohup k3s server >/var/log/k3s-bench.log 2>&1 &
 fi
 
 # Wait for k3s kubeconfig and node to become Ready
@@ -222,13 +216,13 @@ fi
 # 5. Install KEDA from infra/cluster/keda
 # -----------------------------------------------------------------------------
 echo "==> Deploying KEDA from $KEDA_DIR..."
-kubectl kustomize --enable-helm "$KEDA_DIR" | \
-  "${KUBECTL_CMD[@]}" apply --server-side -f -
+kubectl kustomize --enable-helm "$KEDA_DIR" |
+  "${KUBECTL_CMD[@]}" apply --server-side --force-conflicts -f -
 
 # The lab's KEDA values pin every KEDA pod to the lab node (home-server); unpin them here.
 for dep in keda-operator keda-operator-metrics-apiserver keda-admission-webhooks; do
   "${KUBECTL_CMD[@]}" -n keda patch deployment "$dep" --type json \
-    -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/kubernetes.io~1hostname"}]' >/dev/null 2>&1 || true
+    -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/node-role.kubernetes.io~1workload"}]'
 done
 
 echo "==> Waiting for KEDA rollouts..."
@@ -243,10 +237,19 @@ echo "==> Waiting for KEDA external metrics API service..."
 # 6. Create namespace and random secrets for local cluster
 # -----------------------------------------------------------------------------
 echo "==> Setting up namespace imgproc and random secrets..."
-"${KUBECTL_CMD[@]}" create namespace imgproc --dry-run=client -o yaml | \
+"${KUBECTL_CMD[@]}" create namespace imgproc --dry-run=client -o yaml |
   "${KUBECTL_CMD[@]}" apply -f -
 
+reset_hostpath_dir() {
+  local dir="$1" owner="$2"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  chown "$owner" "$dir"
+}
+
 if ! "${KUBECTL_CMD[@]}" -n imgproc get secret imgproc-minio >/dev/null 2>&1; then
+  echo "==> Clearing stale MinIO hostPath data (/opt/imgproc/minio)..."
+  reset_hostpath_dir /opt/imgproc/minio 1000:1000
   minio_user="minio_$(openssl rand -hex 4)"
   minio_pass="$(openssl rand -hex 16)"
   "${KUBECTL_CMD[@]}" -n imgproc create secret generic imgproc-minio \
@@ -255,11 +258,18 @@ if ! "${KUBECTL_CMD[@]}" -n imgproc get secret imgproc-minio >/dev/null 2>&1; th
 fi
 
 if ! "${KUBECTL_CMD[@]}" -n imgproc get secret imgproc-postgres >/dev/null 2>&1; then
+  echo "==> Clearing stale PostgreSQL hostPath data (/opt/imgproc/postgresql)..."
+  reset_hostpath_dir /opt/imgproc/postgresql 1001:1001
   pg_admin_pass="$(openssl rand -hex 16)"
   pg_user_pass="$(openssl rand -hex 16)"
   "${KUBECTL_CMD[@]}" -n imgproc create secret generic imgproc-postgres \
     --from-literal=postgres-password="$pg_admin_pass" \
     --from-literal=password="$pg_user_pass"
+fi
+
+if ! "${KUBECTL_CMD[@]}" -n imgproc get statefulset nats >/dev/null 2>&1; then
+  echo "==> Clearing stale NATS hostPath data (/opt/imgproc/nats)..."
+  reset_hostpath_dir /opt/imgproc/nats 1000:1000
 fi
 
 # web login (since phase 2 auth): JWT signing secret + the registration key run.sh registers its bench user with

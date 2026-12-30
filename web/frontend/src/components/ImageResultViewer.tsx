@@ -8,13 +8,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowSquareOutIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { Detection, Job, ReviewReason } from "../types";
 import { usePresignedUrl } from "../hooks/usePresignedUrl";
-import { editJob, EditJobBody, request } from "../api";
+import { downloadJobResult, editJob, EditJobBody, openJobOriginal } from "../api";
 import { formatJobErrorMessage } from "../utils/format";
 import { drawRedaction, redactionShapeForLabel } from "../redaction-draw";
 import { MIN_DRAWN_BOX_PX } from "../video-tracks";
 import { DetectionList } from "./DetectionList";
 import { EditableBox } from "./ui/EditableBox";
-import { boxToPercent, ImageStage, stageCoordsToPixelBox } from "./ui/ImageStage";
+import { boxToPercent, ImageStage } from "./ui/ImageStage";
+import { localPointerPosition, useBoxDrawDrag } from "../hooks/useBoxDrawDrag";
 import { StatusBadge } from "./ui/StatusBadge";
 import { ReviewedCheckbox } from "./ui/ReviewedCheckbox";
 import { type ReviewChange, useJobReview } from "../hooks/useReview";
@@ -115,23 +116,58 @@ export function ImageResultViewer({
   const [editStyle, setEditStyle] = useState<RedactionStyle>("blur");
   const [editStrength, setEditStrength] = useState<number>(REDACTION_STRENGTH_RANGES.blur.default);
   const [editPadding, setEditPadding] = useState<number>(DEFAULT_FORM_CONFIG.padding);
-  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
-  const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
   const [isDraggingSlider, setIsDraggingSlider] = useState(false);
 
   const isCompleted = job?.status === "COMPLETED";
   const { url: originalUrl } = usePresignedUrl(job && isCompleted ? `/api/jobs/${job.id}/original-url` : null);
   const { url: resultImageUrl } = usePresignedUrl(job && isCompleted ? `/api/jobs/${job.id}/result-url` : null);
 
+  const effectiveSize = getEffectiveDimensions(naturalSize, job, detections);
+
+  /**
+   * Adds a drawn box in image pixels, ignoring accidental clicks smaller than a few pixels.
+   * Why: a tiny drag must not become an invisible box, and the video editor uses the same minimum.
+   */
+  const handleAddBox = useCallback((box: [number, number, number, number]) => {
+    const [x1, y1, x2, y2] = box;
+    if (x2 - x1 >= MIN_DRAWN_BOX_PX && y2 - y1 >= MIN_DRAWN_BOX_PX) {
+      setAddedBoxes((prev) => [...prev, { box: [x1, y1, x2, y2] }]);
+    }
+  }, []);
+
+  const {
+    dragStart,
+    dragCurrent,
+    resetDrag,
+    handlePointerDown: handleDrawPointerDown,
+    handlePointerMove: handleDrawPointerMove,
+    handlePointerUp: handleDrawPointerUp,
+  } = useBoxDrawDrag({
+    naturalSize: effectiveSize,
+    minBoxPx: MIN_DRAWN_BOX_PX,
+    onComplete: handleAddBox,
+    onBeforeStart: (e, point, rect) => {
+      if (!isEditing || e.button !== 0) return false;
+      setSelectedAddedIndex(null);
+      const dividerX = (rect.width * split) / 100;
+      // Drag before/after slider when pointer is near divider line or handle
+      if (rect.width > 0 && Math.abs(point.x - dividerX) <= 16) {
+        setIsDraggingSlider(true);
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        return false;
+      }
+      setIsDraggingSlider(false);
+    },
+  });
+
   useEffect(() => {
     setNaturalSize(null);
     setIsEditing(false);
     setAddedBoxes([]);
     setSelectedAddedIndex(null);
-    setDragStart(null);
-    setDragCurrent(null);
+    resetDrag();
     setIsDraggingSlider(false);
-  }, [job.id]);
+  }, [job.id, resetDrag]);
 
   // Compute baseline configuration and initial detection checkboxes
   const initialValues = useMemo(() => {
@@ -159,8 +195,7 @@ export function ImageResultViewer({
     setIsEditing(false);
     setAddedBoxes([]);
     setSelectedAddedIndex(null);
-    setDragStart(null);
-    setDragCurrent(null);
+    resetDrag();
     setIsDraggingSlider(false);
     setRedactIndices(new Set(initialValues.initialIndices));
     setEditStyle(initialValues.style);
@@ -202,22 +237,11 @@ export function ImageResultViewer({
     });
   };
 
-  /**
-   * Adds a drawn box in image pixels, ignoring accidental clicks smaller than a few pixels.
-   * Why: a tiny drag must not become an invisible box, and the video editor uses the same minimum.
-   */
-  const handleAddBox = (box: [number, number, number, number]) => {
-    const [x1, y1, x2, y2] = box;
-    if (x2 - x1 >= MIN_DRAWN_BOX_PX && y2 - y1 >= MIN_DRAWN_BOX_PX) {
-      setAddedBoxes((prev) => [...prev, { box: [x1, y1, x2, y2] }]);
-    }
-  };
-
   useEffect(() => {
     if (addBoxHandlerRef) {
       addBoxHandlerRef.current = handleAddBox;
     }
-  }, [addBoxHandlerRef]);
+  }, [addBoxHandlerRef, handleAddBox]);
 
   /**
    * Removes a drawn box and keeps the selection pointing at the same box, or clears it.
@@ -255,32 +279,6 @@ export function ImageResultViewer({
       setIsSubmitting(false);
     }
   };
-
-  const handleOpenOriginal = async (e: React.MouseEvent<HTMLAnchorElement>) => {
-    e.preventDefault();
-    try {
-      const data = await request<{ url: string; expiresAt: string }>(`/api/jobs/${job.id}/original-url`);
-      window.open(data.url, "_blank", "noreferrer");
-    } catch (err) {
-      console.error("Failed to fetch original presigned URL", err);
-    }
-  };
-
-  const handleDownloadResult = async () => {
-    try {
-      const data = await request<{ url: string; expiresAt: string }>(`/api/jobs/${job.id}/result-url?download=1`);
-      const a = document.createElement("a");
-      a.href = data.url;
-      a.download = "";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } catch (err) {
-      console.error("Failed to fetch result download URL", err);
-    }
-  };
-
-  const effectiveSize = getEffectiveDimensions(naturalSize, job, detections);
 
   const renderLivePreview = useCallback(() => {
     if (!isEditing) return;
@@ -336,15 +334,6 @@ export function ImageResultViewer({
   }, [isEditing, effectiveSize, editPadding, detections, redactIndices, addedBoxes, editStyle, editStrength]);
 
   useEffect(() => {
-    if (!originalUrl) return;
-    const img = new Image();
-    img.onload = () => {
-      renderLivePreview();
-    };
-    img.src = originalUrl;
-  }, [originalUrl, renderLivePreview]);
-
-  useEffect(() => {
     renderLivePreview();
   }, [renderLivePreview, split]);
 
@@ -358,44 +347,17 @@ export function ImageResultViewer({
 
   const isOverlayVisible = isEditing || showBoxes || hoveredIndex !== null;
 
-  /**
-   * Starts a draw or slider drag and first deselects any drawn box.
-   * Why: pointer-down on empty draw space means the user wants to draw or compare, not keep editing a box.
-   */
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isEditing || e.button !== 0) return;
-    setSelectedAddedIndex(null);
-    const target = e.currentTarget;
-    const rect = target.getBoundingClientRect();
-    const x = rect.width > 0 ? e.clientX - rect.left : e.clientX;
-    const y = rect.height > 0 ? e.clientY - rect.top : e.clientY;
-    const dividerX = (rect.width * split) / 100;
-    // Drag before/after slider when pointer is near divider line or handle
-    if (rect.width > 0 && Math.abs(x - dividerX) <= 16) {
-      setIsDraggingSlider(true);
-      target.setPointerCapture?.(e.pointerId);
-      return;
-    }
-    setIsDraggingSlider(false);
-    setDragStart({ x, y });
-    setDragCurrent({ x, y });
-    target.setPointerCapture?.(e.pointerId);
-  };
-
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const target = e.currentTarget;
-    const rect = target.getBoundingClientRect();
-    const x = rect.width > 0 ? e.clientX - rect.left : e.clientX;
-    const y = rect.height > 0 ? e.clientY - rect.top : e.clientY;
     if (isDraggingSlider) {
+      const rect = e.currentTarget.getBoundingClientRect();
       if (rect.width > 0) {
+        const { x } = localPointerPosition(e);
         const nextSplit = Math.max(0, Math.min(100, Math.round((x / rect.width) * 100)));
         setSplit(nextSplit);
       }
       return;
     }
-    if (!dragStart) return;
-    setDragCurrent({ x, y });
+    handleDrawPointerMove(e);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -403,27 +365,7 @@ export function ImageResultViewer({
       setIsDraggingSlider(false);
       return;
     }
-    if (!dragStart || !effectiveSize) {
-      setDragStart(null);
-      setDragCurrent(null);
-      return;
-    }
-    const target = e.currentTarget;
-    const rect = target.getBoundingClientRect();
-    const currentX = rect.width > 0 ? e.clientX - rect.left : e.clientX;
-    const currentY = rect.height > 0 ? e.clientY - rect.top : e.clientY;
-    const stageWidth = rect.width > 0 ? rect.width : effectiveSize.width;
-    const stageHeight = rect.height > 0 ? rect.height : effectiveSize.height;
-
-    const box = stageCoordsToPixelBox(
-      dragStart,
-      { x: currentX, y: currentY },
-      { width: stageWidth, height: stageHeight },
-      effectiveSize,
-    );
-    handleAddBox(box);
-    setDragStart(null);
-    setDragCurrent(null);
+    handleDrawPointerUp(e);
   };
 
   return (
@@ -541,7 +483,7 @@ export function ImageResultViewer({
                 <div
                   className="stage-draw-area"
                   data-testid="stage-draw-area"
-                  onPointerDown={handlePointerDown}
+                  onPointerDown={handleDrawPointerDown}
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
                 >
@@ -734,11 +676,18 @@ export function ImageResultViewer({
         </span>
         {job.status === "COMPLETED" && (
           <>
-            <a href="#" onClick={handleOpenOriginal} className="ghost-button">
+            <a
+              href="#"
+              onClick={(event) => {
+                event.preventDefault();
+                void openJobOriginal(job.id);
+              }}
+              className="ghost-button"
+            >
               <ArrowSquareOutIcon aria-hidden="true" />
               Open original
             </a>
-            <button type="button" onClick={handleDownloadResult} className="ghost-button">
+            <button type="button" onClick={() => void downloadJobResult(job.id)} className="ghost-button">
               <DownloadSimpleIcon aria-hidden="true" />
               Download result
             </button>

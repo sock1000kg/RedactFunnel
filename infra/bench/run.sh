@@ -391,7 +391,8 @@ if [ -z "$MODE_VALUE" ]; then
   MODE_VALUE="$(MODE_ENV="$MODE_ENV" python3 -c '
 import os, re, sys
 src = open(sys.argv[1]).read()
-m = re.search(r"\"" + os.environ["MODE_ENV"] + r"\",\s*\"([^\"]+)\"", src)
+env = os.environ["MODE_ENV"]
+m = re.search(r"\b" + env.lower() + r"\s*(?::[^=]+)?=\s*\"([^\"]+)\"", src) or re.search(r"\"" + env + r"\",\s*\"([^\"]+)\"", src)
 print(m.group(1) if m else "")
 ' "$SCRIPT_DIR/../../engine/src/config.py")"
 fi

@@ -23,6 +23,7 @@ from .base import (
 from .face_embedding import FaceEmbedder
 from .whitelist import WhitelistManager
 from .plate_ocr import PlateWhitelistManager
+from .yolo_onnx import YoloModelSlot
 from ..config import settings
 
 logger = logging.getLogger(__name__)
@@ -75,54 +76,50 @@ class ImageRedactProcessor(BaseProcessor):
         self.plate_whitelist_manager = plate_whitelist_manager
         self.storage_client = storage_client
 
-        self.current_model_name = None
-        self.current_model_path = None
-        self.model = None
-        self.model_tag = os.path.splitext(os.path.basename(model_name))[0]
+        self._model_slot = YoloModelSlot(initial_model_name=model_name)
 
         # Initialize with default/configured model
         self._ensure_model(model_name)
+
+    @property
+    def model(self):
+        return self._model_slot.model
+
+    @model.setter
+    def model(self, value) -> None:
+        self._model_slot.model = value
+
+    @property
+    def current_model_name(self) -> Optional[str]:
+        return self._model_slot.current_model_name
+
+    @current_model_name.setter
+    def current_model_name(self, value: Optional[str]) -> None:
+        self._model_slot.current_model_name = value
+
+    @property
+    def current_model_path(self) -> Optional[str]:
+        return self._model_slot.current_model_path
+
+    @current_model_path.setter
+    def current_model_path(self, value: Optional[str]) -> None:
+        self._model_slot.current_model_path = value
+
+    @property
+    def model_tag(self) -> str:
+        return self._model_slot.model_tag
+
+    @model_tag.setter
+    def model_tag(self, value: str) -> None:
+        self._model_slot.model_tag = value
 
     def _resolve_model_path(self, model_name: str) -> str:
         """Find local path for given model weight filename."""
         return resolve_model_path(model_name)
 
     def _ensure_model(self, target_model_name: str) -> None:
-        """Ensure the requested YOLO model is loaded in RAM, swapping if necessary.
-
-        Complies with K8s RAM constraint (<= 1.5GB/Pod):
-        - Holds only 1 YOLO model instance in memory at a time.
-        - If target_model_name matches currently loaded model (e.g. consecutive jobs
-          sharing 'yolo26s-1280-e5-dashcam-clean.pt' or 'yolo26n-1280-e5-dashcam-clean.pt'),
-          reuses the instance immediately with 0 reload latency and 0 extra RAM.
-        - If a different model is requested, drops old model, forces garbage collection,
-          and loads the new weights.
-        """
-        target_path = self._resolve_model_path(target_model_name)
-        if getattr(self, "current_model_path", None) == target_path and hasattr(self, "model") and self.model is not None:
-            return  # Cache hit: exact same model weights already loaded
-
-        from .yolo_onnx import OnnxYoloDetector
-        import gc
-
-        logger.info(
-            f"Model switch: '{getattr(self, 'current_model_name', None)}' -> '{target_model_name}' (path: {target_path})"
-        )
-
-        # 1. Release previous model and reclaim memory
-        if hasattr(self, "model") and self.model is not None:
-            del self.model
-            self.model = None
-            gc.collect()
-
-        # 2. Load new model instance
-        self.model = OnnxYoloDetector(target_path)
-        self.current_model_name = target_model_name
-        self.current_model_path = target_path
-        self.model_tag = os.path.splitext(os.path.basename(target_path))[0]
-        logger.info(
-            f"YOLO model ({self.model_tag}) loaded successfully from {target_path} with {len(self.model.names)} classes!"
-        )
+        """Ensure the requested YOLO model is loaded in RAM, swapping if necessary."""
+        self._model_slot.ensure(target_model_name)
 
     def _get_whitelist_manager(self) -> WhitelistManager:
         """Lazily initialize WhitelistManager and FaceEmbedder when first requested."""
@@ -257,12 +254,15 @@ class ImageRedactProcessor(BaseProcessor):
 
         # 3. Run YOLO inference
         try:
-            results = self.model.predict(
-                source=pil_img,
-                conf=floor,
-                imgsz=active_imgsz,
-                verbose=False,
-            )
+            predict_kwargs: Dict[str, Any] = {
+                "source": pil_img,
+                "conf": floor,
+                "imgsz": active_imgsz,
+                "verbose": False,
+            }
+            if getattr(self.model, "is_cuda", False):
+                predict_kwargs["auto_rect"] = False
+            results = self.model.predict(**predict_kwargs)
             result = results[0]
         except Exception as e:
             logger.exception(f"YOLO inference failed: {e}")

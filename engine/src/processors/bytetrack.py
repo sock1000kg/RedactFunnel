@@ -56,7 +56,7 @@ class KalmanFilterXYAH:
         if len(means) == 0:
             return means, covariances
 
-        h = means[:, 3]
+        h = np.maximum(means[:, 3], 1e-3)
         std_pos = np.stack(
             [
                 self._std_weight_position * h,
@@ -84,15 +84,18 @@ class KalmanFilterXYAH:
         next_covs = self._motion_mat @ covariances @ self._motion_mat.T + motion_cov
         return next_means, next_covs
 
-    def project(self, mean: np.ndarray, covariance: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        h = mean[3]
+    def _innovation_cov(self, mean: np.ndarray) -> np.ndarray:
+        h = max(float(mean[3]), 1e-3)
         std = [
             self._std_weight_position * h,
             self._std_weight_position * h,
             1e-1,
             self._std_weight_position * h,
         ]
-        innovation_cov = np.diag(np.square(std))
+        return np.diag(np.square(std))
+
+    def project(self, mean: np.ndarray, covariance: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        innovation_cov = self._innovation_cov(mean)
         proj_mean = self._update_mat @ mean
         proj_cov = self._update_mat @ covariance @ self._update_mat.T + innovation_cov
         return proj_mean, proj_cov
@@ -100,16 +103,24 @@ class KalmanFilterXYAH:
     def update(
         self, mean: np.ndarray, covariance: np.ndarray, measurement: np.ndarray
     ) -> Tuple[np.ndarray, np.ndarray]:
-        projected_mean, projected_cov = self.project(mean, covariance)
-        chol = np.linalg.cholesky(projected_cov)
-        # Solve projected_cov @ K.T = H @ covariance via two triangular solves (pure numpy).
+        innovation_cov = self._innovation_cov(mean)
+        projected_mean = self._update_mat @ mean
+        projected_cov = self._update_mat @ covariance @ self._update_mat.T + innovation_cov
         rhs = (covariance @ self._update_mat.T).T
-        y = np.linalg.solve(chol, rhs)
-        kalman_gain = np.linalg.solve(chol.T, y).T
+        try:
+            chol = np.linalg.cholesky(projected_cov)
+            # Solve projected_cov @ K.T = H @ covariance via two triangular solves (pure numpy).
+            y = np.linalg.solve(chol, rhs)
+            kalman_gain = np.linalg.solve(chol.T, y).T
+        except np.linalg.LinAlgError:
+            reg = projected_cov + 1e-6 * np.eye(4, dtype=np.float64)
+            kalman_gain = np.linalg.solve(reg, rhs).T
 
         innovation = np.asarray(measurement, dtype=np.float64) - projected_mean
         new_mean = mean + kalman_gain @ innovation
-        new_covariance = covariance - kalman_gain @ projected_cov @ kalman_gain.T
+        # Joseph stabilized covariance update keeps covariance symmetric positive-definite.
+        i_kh = np.eye(covariance.shape[0], dtype=np.float64) - kalman_gain @ self._update_mat
+        new_covariance = i_kh @ covariance @ i_kh.T + kalman_gain @ innovation_cov @ kalman_gain.T
         return new_mean, new_covariance
 
 
@@ -367,10 +378,18 @@ class ByteTrack:
             for box, s, c, i in zip(xyxy, scores, cls, idxs)
         ]
 
-    def update(self, det: Any, frame: Optional[np.ndarray] = None) -> np.ndarray:
-        """Advance tracking by one frame and return activated tracks ``(M, 8)``.
+    def update(
+        self,
+        det: Any,
+        frame: Optional[np.ndarray] = None,
+        include_new_unconfirmed: bool = False,
+    ) -> np.ndarray:
+        """Advance tracking by one frame and return tracks ``(M, 8)``.
 
         Columns of the returned array are ``[x1, y1, x2, y2, track_id, score, cls, idx]``.
+        When ``include_new_unconfirmed`` is True, also includes tracks initialized on the
+        current frame that are not yet confirmed so callers preserve their assigned IDs
+        without reading private tracker state.
         """
         self.frame_id += 1
         activated_stracks: List[STrack] = []
@@ -474,7 +493,11 @@ class ByteTrack:
             self.tracked_stracks, self.lost_stracks
         )
 
-        output = [t.result for t in self.tracked_stracks if t.is_activated]
+        output = [
+            t.result
+            for t in self.tracked_stracks
+            if t.is_activated or (include_new_unconfirmed and t.start_frame == self.frame_id)
+        ]
         if not output:
             return np.empty((0, 8), dtype=np.float32)
         return np.asarray(output, dtype=np.float32)

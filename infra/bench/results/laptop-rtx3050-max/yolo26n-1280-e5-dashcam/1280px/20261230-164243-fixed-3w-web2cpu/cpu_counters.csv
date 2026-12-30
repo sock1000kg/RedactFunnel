@@ -1,0 +1,7 @@
+phase,timestamp,node,pod,cpu_seconds
+start,1798648984.492,laptop-9uqcccr9,image-worker-b599bb79b-hnz4k,9.003456
+start,1798648984.498,laptop-9uqcccr9,image-worker-b599bb79b-nqqjd,9.027722
+start,1798648984.497,laptop-9uqcccr9,image-worker-b599bb79b-qrdnj,9.016607
+end,1798649168.649,laptop-9uqcccr9,image-worker-b599bb79b-hnz4k,157.137925
+end,1798649170.051,laptop-9uqcccr9,image-worker-b599bb79b-nqqjd,158.032425
+end,1798649172.273,laptop-9uqcccr9,image-worker-b599bb79b-qrdnj,157.768347

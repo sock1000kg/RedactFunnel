@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+import gc
 import logging
+import os
 from typing import Iterator, Optional, Union
 
 import cv2
 import numpy as np
 from PIL import Image
 
+from .base import resolve_model_path
 from .onnx_runtime import create_session
 
 logger = logging.getLogger(__name__)
@@ -105,16 +108,21 @@ class DetectionResult:
     boxes: DetectionBoxes
 
 
-def _to_rgb_uint8(source: Union[Image.Image, np.ndarray]) -> np.ndarray:
+def _to_bgr_or_rgb(source: Union[Image.Image, np.ndarray]) -> tuple[np.ndarray, bool]:
+    """Convert source to a 3-channel uint8 array and return ``(img, swap_rb)``.
+
+    3-channel numpy arrays (BGR OpenCV frames) skip full-resolution BGR->RGB conversion
+    and let ``cv2.dnn.blobFromImage`` swap channels on the letterboxed tensor instead.
+    """
     if isinstance(source, Image.Image):
         img = source if source.mode == "RGB" else source.convert("RGB")
-        return np.asarray(img, dtype=np.uint8)
+        return np.asarray(img, dtype=np.uint8), False
     if isinstance(source, np.ndarray):
         if source.ndim == 2:
-            return cv2.cvtColor(source, cv2.COLOR_GRAY2RGB)
+            return cv2.cvtColor(source, cv2.COLOR_GRAY2RGB), False
         if source.ndim == 3 and source.shape[2] == 4:
-            return cv2.cvtColor(source, cv2.COLOR_BGRA2RGB)
-        return cv2.cvtColor(source, cv2.COLOR_BGR2RGB)
+            return cv2.cvtColor(source, cv2.COLOR_BGRA2RGB), False
+        return source, True
     raise TypeError(f"Unsupported source type: {type(source).__name__}")
 
 
@@ -122,15 +130,20 @@ def _letterbox(
     img_rgb: np.ndarray,
     new_shape: tuple[int, int],
     stride: int = 32,
+    auto: bool = True,
 ) -> tuple[np.ndarray, float, float, float]:
-    """Resize and pad ``img_rgb`` matching Ultralytics ``LetterBox(auto=True, stride=32)``."""
+    """Resize and pad ``img_rgb`` matching Ultralytics ``LetterBox(auto=..., stride=32)``."""
     h, w = img_rgb.shape[:2]
     target_h, target_w = new_shape
     r = min(target_h / h, target_w / w)
     new_unpad_w = int(round(w * r))
     new_unpad_h = int(round(h * r))
-    dw = float((target_w - new_unpad_w) % stride) * 0.5
-    dh = float((target_h - new_unpad_h) % stride) * 0.5
+    if auto:
+        dw = float((target_w - new_unpad_w) % stride) * 0.5
+        dh = float((target_h - new_unpad_h) % stride) * 0.5
+    else:
+        dw = float(target_w - new_unpad_w) * 0.5
+        dh = float(target_h - new_unpad_h) * 0.5
 
     if (w, h) != (new_unpad_w, new_unpad_h):
         resized = cv2.resize(img_rgb, (new_unpad_w, new_unpad_h), interpolation=cv2.INTER_LINEAR)
@@ -141,6 +154,8 @@ def _letterbox(
     bottom = int(round(dh + 0.1))
     left = int(round(dw - 0.1))
     right = int(round(dw + 0.1))
+    if top == 0 and bottom == 0 and left == 0 and right == 0:
+        return resized, r, dw, dh
     padded = cv2.copyMakeBorder(
         resized,
         top,
@@ -179,15 +194,34 @@ def _unletterbox_and_clip(
     return out
 
 
+def _infer_output_format(shape: tuple, num_classes: int) -> Optional[str]:
+    """Classify YOLO ONNX output format once from output tensor shape and class count."""
+    if len(shape) != 3:
+        return None
+    d1, d2 = shape[1], shape[2]
+    expected_raw = 4 + num_classes
+    if d2 == 6 and (not isinstance(d1, int) or d1 <= 1000 or (num_classes != 2 and d1 != expected_raw)):
+        return "end2end"
+    if isinstance(d2, int) and d2 > 1000 and d1 == expected_raw:
+        return "raw"
+    if isinstance(d1, int) and d1 > 1000 and d2 == expected_raw:
+        return "raw"
+    return None
+
+
 class OnnxYoloDetector:
     """ONNX Runtime YOLO detector with dynamic input sizing."""
 
     def __init__(self, model_path: str, device: Optional[str] = None) -> None:
         self.model_path = model_path
         self.session = create_session(model_path, device=device)
+        self.is_cuda: bool = "CUDAExecutionProvider" in self.session.get_providers()
         self.input_name = self.session.get_inputs()[0].name
         meta_map = self.session.get_modelmeta().custom_metadata_map or {}
         self.names: dict[int, str] = _parse_names_metadata(meta_map.get("names"))
+        outputs = self.session.get_outputs() if hasattr(self.session, "get_outputs") else []
+        output_shape = tuple(outputs[0].shape) if outputs else ()
+        self._output_format: Optional[str] = _infer_output_format(output_shape, len(self.names))
 
     def predict(
         self,
@@ -196,13 +230,14 @@ class OnnxYoloDetector:
         imgsz: int = 1280,
         iou: float = 0.7,
         verbose: bool = False,
+        auto_rect: bool = True,
     ) -> list[DetectionResult]:
         del verbose  # Kept for drop-in compatibility with Ultralytics .predict() callers.
-        img_rgb = _to_rgb_uint8(source)
-        orig_h, orig_w = img_rgb.shape[:2]
+        img, swap_rb = _to_bgr_or_rgb(source)
+        orig_h, orig_w = img.shape[:2]
 
-        padded, r, pad_w, pad_h = _letterbox(img_rgb, (imgsz, imgsz), stride=32)
-        blob = np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32) / 255.0
+        padded, r, pad_w, pad_h = _letterbox(img, (imgsz, imgsz), stride=32, auto=auto_rect)
+        blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=swap_rb, crop=False)
         raw = self.session.run(None, {self.input_name: blob})[0]
 
         if raw.ndim == 3 and raw.shape[0] == 1:
@@ -213,7 +248,11 @@ class OnnxYoloDetector:
             raise ValueError(f"Unexpected YOLO ONNX output shape: {raw.shape}")
 
         num_classes = len(self.names)
-        if preds.ndim == 2 and preds.shape[1] == 6 and (
+        if self._output_format == "end2end":
+            boxes = self._decode_end2end(preds, conf, r, pad_w, pad_h, orig_w, orig_h)
+        elif self._output_format == "raw":
+            boxes = self._decode_raw(preds, raw.shape, num_classes, conf, iou, r, pad_w, pad_h, orig_w, orig_h)
+        elif preds.ndim == 2 and preds.shape[1] == 6 and (
             num_classes != 2 or self._looks_like_end2end(preds)
         ):
             boxes = self._decode_end2end(preds, conf, r, pad_w, pad_h, orig_w, orig_h)
@@ -308,3 +347,70 @@ class OnnxYoloDetector:
         cls_col = preds[:, 5]
         is_int_like = np.allclose(cls_col, np.round(cls_col), atol=1e-4)
         return bool(is_int_like and np.all(cls_col >= 0))
+
+
+class YoloModelSlot:
+    """Owns a single loaded ``OnnxYoloDetector`` instance in RAM for <= 1.5 GB pods."""
+
+    def __init__(self, initial_model_name: Optional[str] = None) -> None:
+        self.model: Optional[OnnxYoloDetector] = None
+        self.current_model_name: Optional[str] = None
+        self.current_model_path: Optional[str] = None
+        self.model_tag: str = (
+            os.path.splitext(os.path.basename(initial_model_name))[0]
+            if initial_model_name
+            else ""
+        )
+
+    def _switch_to(
+        self,
+        target_path: str,
+        target_model_name: str,
+        lazy: bool = False,
+    ) -> Optional[OnnxYoloDetector]:
+        if self.current_model_path == target_path and (lazy or self.model is not None):
+            return self.model
+
+        logger.info(
+            "Model switch: '%s' -> '%s' (path: %s)",
+            self.current_model_name,
+            target_model_name,
+            target_path,
+        )
+        if self.model is not None:
+            del self.model
+            self.model = None
+            gc.collect()
+
+        self.current_model_name = target_model_name
+        self.current_model_path = target_path
+        self.model_tag = os.path.splitext(os.path.basename(target_path))[0]
+        if lazy:
+            return None
+        self.model = OnnxYoloDetector(target_path)
+        logger.info(
+            "YOLO model (%s) loaded successfully from %s with %d classes!",
+            self.model_tag,
+            target_path,
+            len(self.model.names),
+        )
+        return self.model
+
+    def ensure(self, target_model_name: str, lazy: bool = False) -> Optional[OnnxYoloDetector]:
+        """Resolve ``target_model_name`` and ensure it is the active model in RAM."""
+        target_path = resolve_model_path(target_model_name)
+        return self._switch_to(target_path, target_model_name, lazy=lazy)
+
+    def select_path(self, target_path: str, lazy: bool = True) -> Optional[OnnxYoloDetector]:
+        """Switch the active model by resolved filesystem path."""
+        return self._switch_to(target_path, os.path.basename(target_path), lazy=lazy)
+
+    def get(self) -> OnnxYoloDetector:
+        """Return the loaded detector, lazily instantiating ``current_model_path`` if needed."""
+        if self.model is None:
+            if not self.current_model_path:
+                raise RuntimeError("YoloModelSlot has no model path configured.")
+            logger.info("Loading ONNX YOLO model from: %s...", self.current_model_path)
+            self.model = OnnxYoloDetector(self.current_model_path)
+            logger.info("YOLO model (%s) loaded successfully!", self.model_tag)
+        return self.model

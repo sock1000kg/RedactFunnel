@@ -20,18 +20,18 @@ import {
   updateJobReview,
 } from "../repositories/job.repository";
 import { publishJob } from "../messaging";
-import { RESULTS_BUCKET, storage, UPLOADS_BUCKET } from "../storage";
+import { RESULTS_BUCKET, STORAGE_CONCURRENCY, UPLOADS_BUCKET, runWithConcurrency, storage } from "../storage";
 import { Job, JobStatus } from "../generated/prisma/client";
 import {
   buildImageRedactCommand,
   buildImageRenderCommand,
   buildVideoRedactCommand,
   buildVideoRenderCommand,
+  collectJobResultArtifactKeys,
   RenderBox,
   resolveOutputExtension,
-  videoOriginalProxyKey,
-  videoProxyKey,
   videoSourceKey,
+  videoTracksKey,
 } from "../domain";
 import { isVideoFilename } from "../media-types";
 import {
@@ -72,30 +72,36 @@ export async function deleteJobById(id: string, userId: string): Promise<void> {
   // delete again (S3 deletes of a missing key succeed, so retrying is safe). Swallowing the error here would delete the
   // row and leave the file, possibly a private original, with nothing pointing at it.
   try {
-    // A retry reuses the failed job's input, so other jobs may still need this file (to run, or for "Show original").
-    if ((await countOtherJobsWithInput(job.inputKey, job.id)) === 0) {
-      await storage.deleteObject(UPLOADS_BUCKET, job.inputKey);
+    const tracksKey = videoTracksKey(job.resultSummary);
+    // A retry reuses the failed job's input, and a failed or active edit row carries the same tracksKey
+    // while the original still needs it.
+    const [otherInputCount, otherTracksCount] = await Promise.all([
+      countOtherJobsWithInput(job.inputKey, job.id),
+      tracksKey ? countOtherJobsWithTracksKey(tracksKey, job.id) : Promise.resolve(0),
+    ]);
+
+    const deleteTargets: Array<{ bucket: string; key: string }> = [];
+    const seen = new Set<string>();
+    const addDeleteTarget = (bucket: string, key: string | null) => {
+      if (!key) return;
+      const idKey = `${bucket}/${key}`;
+      if (seen.has(idKey)) return;
+      seen.add(idKey);
+      deleteTargets.push({ bucket, key });
+    };
+
+    if (otherInputCount === 0) {
+      addDeleteTarget(UPLOADS_BUCKET, job.inputKey);
     }
-    await storage.deleteObject(RESULTS_BUCKET, job.outputKey);
-    const summary = job.resultSummary as Record<string, unknown> | null;
-    const proxyKey = videoProxyKey(summary);
-    if (proxyKey) {
-      await storage.deleteObject(RESULTS_BUCKET, proxyKey);
+
+    const includeShared = !tracksKey || otherTracksCount === 0;
+    for (const key of collectJobResultArtifactKeys(job, { includeShared })) {
+      addDeleteTarget(RESULTS_BUCKET, key);
     }
-    const tracksKey = typeof summary?.tracksKey === "string" ? summary.tracksKey : null;
-    // Why count: A failed or active edit row carries the same tracksKey while the original still needs it.
-    if (tracksKey && (await countOtherJobsWithTracksKey(tracksKey, job.id)) === 0) {
-      await storage.deleteObject(RESULTS_BUCKET, tracksKey);
-      // The CFR copy and original edit proxy always travel with the tracks file (same job lineage), so the same reference count decides all of them.
-      const sourceKey = videoSourceKey(summary);
-      if (sourceKey) {
-        await storage.deleteObject(RESULTS_BUCKET, sourceKey);
-      }
-      const origProxyKey = videoOriginalProxyKey(summary);
-      if (origProxyKey) {
-        await storage.deleteObject(RESULTS_BUCKET, origProxyKey);
-      }
-    }
+
+    await runWithConcurrency(deleteTargets, STORAGE_CONCURRENCY, async ({ bucket, key }) => {
+      await storage.deleteObject(bucket, key);
+    });
   } catch (err) {
     console.error(`Failed to delete files of job ${job.id}`, err);
     throw unavailable("Storage is unavailable, the job was not deleted. Try again.");
@@ -155,12 +161,15 @@ export async function retryFailedJob(
     return toJobResponse(activeRetry)!;
   }
 
-  const survivingKeys: string[] = [];
-  for (const whitelistKey of batch.whitelistKeys) {
-    if (await storage.objectExists(UPLOADS_BUCKET, whitelistKey)) {
-      survivingKeys.push(whitelistKey);
-    }
-  }
+  const existsFlags = new Array<boolean>(batch.whitelistKeys.length).fill(false);
+  await runWithConcurrency(
+    batch.whitelistKeys.map((key, index) => ({ key, index })),
+    STORAGE_CONCURRENCY,
+    async ({ key, index }) => {
+      existsFlags[index] = await storage.objectExists(UPLOADS_BUCKET, key);
+    },
+  );
+  const survivingKeys = batch.whitelistKeys.filter((_, index) => existsFlags[index]);
 
   const missingCount = batch.whitelistKeys.length - survivingKeys.length;
   if (missingCount > 0 && !options?.acceptMissingFaces) {
@@ -457,13 +466,13 @@ export async function editVideoJob(id: string, userId: string, input: EditVideoJ
   const { job, batchConfig } = prepared;
 
   const summary = (job.resultSummary as Record<string, unknown> | null) ?? {};
-  if (typeof summary.tracksKey !== "string") {
+  const tracksKey = videoTracksKey(summary);
+  if (!tracksKey) {
     throw conflict(
       "This video was processed before editing was available. Run it again to edit it.",
       "JOB_NOT_EDITABLE",
     );
   }
-  const tracksKey = summary.tracksKey;
 
   const tracks = Array.isArray(summary.tracks) ? (summary.tracks as Array<Record<string, unknown>>) : [];
   const validTrackIds = new Set(
@@ -532,8 +541,7 @@ export async function getJobTrackBoxes(id: string, userId: string) {
   if (!job) {
     throw notFound("Job not found");
   }
-  const summary = job.resultSummary as Record<string, unknown> | null;
-  const tracksKey = typeof summary?.tracksKey === "string" ? summary.tracksKey : null;
+  const tracksKey = videoTracksKey(job.resultSummary);
   if (!tracksKey) {
     throw notFound("Track boxes not found", "TRACKS_NOT_FOUND");
   }

@@ -118,15 +118,18 @@ deploy_app() {
 
 main() {
   local target=""
+  local runtime_explicit=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --runtime)
         [ $# -ge 2 ] || { usage >&2; die "--runtime requires a value (cpu or gpu)"; }
         RUNTIME="$2"
+        runtime_explicit=1
         shift 2
         ;;
       --runtime=*)
         RUNTIME="${1#--runtime=}"
+        runtime_explicit=1
         shift
         ;;
       -h|--help)
@@ -155,6 +158,10 @@ main() {
 
   command -v kubectl >/dev/null 2>&1 || die "kubectl not found in PATH"
   target="${target:-app}"
+  if [ "$target" = "cluster" ] && [ "$runtime_explicit" -eq 1 ]; then
+    usage >&2
+    die "--runtime only applies to 'app' or 'all', not 'cluster'"
+  fi
   case "$target" in
     cluster) deploy_cluster ;;
     app) deploy_app ;;

@@ -245,11 +245,8 @@ describe("Batch review DOM and interaction tests (Task 72)", () => {
     expect(screen.getByRole("heading", { name: "photo-review.jpg" })).toBeDefined();
   });
 
-  it("renders Open original link and Download result button without pre-rendered URLs in DOM, and clicking download requests ?download=1", async () => {
-    const requestSpy = vi.spyOn(api, "request").mockResolvedValue({
-      url: "http://localhost:9000/results/download.jpg",
-      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-    });
+  it("renders Open original link and Download result button without pre-rendered URLs in DOM, and clicking download invokes downloadJobResult", async () => {
+    const downloadSpy = vi.spyOn(api, "downloadJobResult").mockResolvedValue(undefined);
 
     render(
       <MemoryRouter>
@@ -265,7 +262,7 @@ describe("Batch review DOM and interaction tests (Task 72)", () => {
     expect(downloadResultBtn.tagName).toBe("BUTTON");
 
     fireEvent.click(downloadResultBtn);
-    expect(requestSpy).toHaveBeenCalledWith("/api/jobs/job-1/result-url?download=1");
+    expect(downloadSpy).toHaveBeenCalledWith("job-1");
   });
 
   it("keeps delete button accessible without selecting row, selects image on row click, and shows review badges", async () => {

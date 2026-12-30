@@ -10,6 +10,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from src.processors.base import resolve_model_path
 from src.processors.onnx_runtime import create_session
 
 logger = logging.getLogger(__name__)
@@ -71,26 +72,8 @@ class FaceEmbedder:
         self.session = None
         self.backend = None
 
-        candidate_paths = [
-            os.path.join(models_dir, model_name),
-            os.path.join("models", model_name),
-            os.path.join("engine", "models", model_name),
-            os.path.join("/app", "models", model_name),
-            model_name,
-            os.path.join("engine", "models", "mobilefacenet.onnx"),
-            os.path.join("models", "mobilefacenet.onnx"),
-        ]
-
-        model_path = None
-        for p in candidate_paths:
-            if os.path.exists(p) and os.path.isfile(p):
-                model_path = p
-                break
-
-        if not model_path:
-            raise FileNotFoundError(
-                f"Face embedding model '{model_name}' not found in candidate paths: {candidate_paths}"
-            )
+        custom_path = os.path.join(models_dir, model_name)
+        model_path = custom_path if os.path.isfile(custom_path) else resolve_model_path(model_name)
 
         self.model_path = model_path
         self._init_runtime(model_path)
@@ -115,7 +98,12 @@ class FaceEmbedder:
                 self._align_unavailable = True
                 self._warn_align_once(f"{self._align_path} not found")
             else:
-                self._align_session = create_session(self._align_path, device=self.device)
+                try:
+                    self._align_session = create_session(self._align_path, device=self.device)
+                except Exception as e:
+                    self._align_unavailable = True
+                    self._warn_align_once(f"failed to load {self._align_path}: {e}")
+                    return None
                 self._align_input_name = self._align_session.get_inputs()[0].name
                 self._align_output_names = [o.name for o in self._align_session.get_outputs()]
         return self._align_session

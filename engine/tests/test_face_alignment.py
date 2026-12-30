@@ -99,6 +99,29 @@ def test_face_embedder_gpu_fails_fast_without_cuda():
         FaceEmbedder(models_dir=MODELS_DIR, device="gpu")
 
 
+def test_yunet_session_failure_is_cached_once(monkeypatch, tmp_path):
+    fake_yunet = tmp_path / "yunet.onnx"
+    fake_yunet.write_bytes(b"invalid-onnx")
+    emb = FaceEmbedder(models_dir=MODELS_DIR)
+    emb._align_session = None
+    emb._align_unavailable = False
+    emb._align_warned = False
+    emb._align_path = str(fake_yunet)
+
+    calls = []
+
+    def _boom(*_args, **_kwargs):
+        calls.append(1)
+        raise RuntimeError("corrupt yunet model")
+
+    monkeypatch.setattr("src.processors.face_embedding.create_session", _boom)
+
+    assert emb._get_align_session() is None
+    assert emb._align_unavailable is True
+    assert emb._get_align_session() is None
+    assert len(calls) == 1
+
+
 if __name__ == "__main__":
     test_align_identity()
     test_missing_align_model_matches_resize()

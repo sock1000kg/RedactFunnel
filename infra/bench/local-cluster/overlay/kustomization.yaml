@@ -79,55 +79,56 @@ patches:
       kind: Deployment
       name: web
 
-  # Remove nodeSelector: kubernetes.io/hostname: home-server
+      # Remove nodeSelector: node-role.kubernetes.io/workload (fails fast if base changes)
   - patch: |-
       - op: remove
-        path: /spec/template/spec/nodeSelector
+        path: /spec/template/spec/nodeSelector/node-role.kubernetes.io~1workload
     target:
       kind: Deployment
       name: image-worker
   - patch: |-
       - op: remove
-        path: /spec/template/spec/nodeSelector
-    target:
-      kind: Deployment
-      name: minio
-  - patch: |-
-      - op: remove
-        path: /spec/template/spec/nodeSelector
+        path: /spec/template/spec/nodeSelector/node-role.kubernetes.io~1workload
     target:
       kind: Deployment
       name: video-worker
   - patch: |-
       - op: remove
-        path: /spec/template/spec/nodeSelector
+        path: /spec/template/spec/nodeSelector/node-role.kubernetes.io~1workload
     target:
       kind: Deployment
       name: web
   - patch: |-
       - op: remove
-        path: /spec/template/spec/nodeSelector
-    target:
-      kind: StatefulSet
-      name: nats
-  - patch: |-
-      - op: remove
-        path: /spec/template/spec/nodeSelector
-    target:
-      kind: StatefulSet
-      name: postgresql
-  - patch: |-
-      - op: remove
-        path: /spec/template/spec/nodeSelector
+        path: /spec/template/spec/nodeSelector/node-role.kubernetes.io~1workload
     target:
       kind: Job
       name: minio-setup
   - patch: |-
       - op: remove
-        path: /spec/template/spec/nodeSelector
+        path: /spec/template/spec/nodeSelector/node-role.kubernetes.io~1workload
     target:
       kind: Job
       name: nats-setup
+  # Remove lab-sock-pc nodeAffinity from static PersistentVolumes
+  - patch: |-
+      - op: remove
+        path: /spec/nodeAffinity
+    target:
+      kind: PersistentVolume
+      name: imgproc-nats-data-pv
+  - patch: |-
+      - op: remove
+        path: /spec/nodeAffinity
+    target:
+      kind: PersistentVolume
+      name: imgproc-postgres-data-pv
+  - patch: |-
+      - op: remove
+        path: /spec/nodeAffinity
+    target:
+      kind: PersistentVolume
+      name: imgproc-minio-data-pv
 
   # GPU mode patch for image-worker (default: GPU mode)
   - path: gpu-patch.yaml
