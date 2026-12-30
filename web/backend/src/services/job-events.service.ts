@@ -4,9 +4,9 @@
 import { buffer } from "node:stream/consumers";
 import { gunzipSync } from "node:zlib";
 import { clearJobReplacesJobId, deleteJob, getBatch, getJob, updateJobState } from "../repositories/job.repository";
-import { RESULTS_BUCKET, storage, UPLOADS_BUCKET } from "../storage";
+import { RESULTS_BUCKET, STORAGE_CONCURRENCY, UPLOADS_BUCKET, runWithConcurrency, storage } from "../storage";
 import { JobStatus } from "../generated/prisma/client";
-import { calculateNextJobState, JobState, videoProxyKey } from "../domain";
+import { calculateNextJobState, JobState, videoProxyKey, videoTracksKey } from "../domain";
 import { ValidatedJobEvent } from "../dto";
 
 /**
@@ -172,16 +172,17 @@ export async function applyJobEvent(event: ValidatedJobEvent): Promise<void> {
       };
     }
 
+    const tracksKey = videoTracksKey(finalSummary);
     if (
       event.status === "COMPLETED" &&
       !current.replacesJobId &&
       finalSummary &&
-      typeof finalSummary.tracksKey === "string" &&
+      tracksKey &&
       !Array.isArray(finalSummary.tracks)
     ) {
       finalSummary = {
         ...finalSummary,
-        tracks: await readTrackList(finalSummary.tracksKey),
+        tracks: await readTrackList(tracksKey),
       };
     }
   }
@@ -205,25 +206,35 @@ export async function applyJobEvent(event: ValidatedJobEvent): Promise<void> {
   if (nextState.status === JobStatus.COMPLETED && current.replacesJobId) {
     const oldJob = await getJob(current.replacesJobId);
     if (oldJob) {
-      try {
-        await storage.deleteObject(RESULTS_BUCKET, oldJob.outputKey);
-      } catch (err) {
-        console.error(`Failed to delete old result object ${oldJob.outputKey}`, err);
-      }
       const oldProxyKey = videoProxyKey(oldJob.resultSummary);
       const newProxyKey = videoProxyKey(finalSummary);
+      const cleanupTargets: Array<{ bucket: string; key: string; label: string }> = [];
+      const seen = new Set<string>();
+      const addCleanup = (bucket: string, key: string | null, label: string) => {
+        if (!key) return;
+        const idKey = `${bucket}/${key}`;
+        if (seen.has(idKey)) return;
+        seen.add(idKey);
+        cleanupTargets.push({ bucket, key, label });
+      };
+
+      if (oldJob.outputKey !== current.outputKey) {
+        addCleanup(RESULTS_BUCKET, oldJob.outputKey, "result");
+      }
       if (oldProxyKey && oldProxyKey !== newProxyKey) {
+        addCleanup(RESULTS_BUCKET, oldProxyKey, "proxy");
+      }
+      if (oldJob.inputKey !== current.inputKey) {
+        addCleanup(UPLOADS_BUCKET, oldJob.inputKey, "input");
+      }
+
+      await runWithConcurrency(cleanupTargets, STORAGE_CONCURRENCY, async ({ bucket, key, label }) => {
         try {
-          await storage.deleteObject(RESULTS_BUCKET, oldProxyKey);
+          await storage.deleteObject(bucket, key);
         } catch (err) {
-          console.error(`Failed to delete old proxy object ${oldProxyKey}`, err);
+          console.error(`Failed to delete old ${label} object ${key}`, err);
         }
-      }
-      try {
-        await storage.deleteObject(UPLOADS_BUCKET, oldJob.inputKey);
-      } catch (err) {
-        console.error(`Failed to delete old input object ${oldJob.inputKey}`, err);
-      }
+      });
       await deleteJob(oldJob.id);
     }
     await clearJobReplacesJobId(current.id);

@@ -505,6 +505,8 @@ describe("Video Edit Unit Tests (Task 12)", () => {
 
       expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, `${batchId}/${jobId}/proxy.mp4`);
       expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, `${batchId}/${jobId}/original-proxy.mp4`);
+      expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, `${batchId}/${jobId}/tracks.json.gz`);
+      expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, `${batchId}/${jobId}/source.mp4`);
     });
   });
 

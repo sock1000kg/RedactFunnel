@@ -1,6 +1,7 @@
 /**
  * Worker dispatch command schema and serializer for image redaction tasks.
  */
+import path from "node:path";
 import { BatchConfig, DetectionMode, OutputFormat, OutputQuality, RedactionStyle, RedactionTarget } from "../types";
 import { isVideoFilename } from "../media-types";
 
@@ -287,13 +288,15 @@ export interface VideoRenderCommand {
   };
 }
 
-function readSummaryKey(resultSummary: unknown, field: string): string | null {
-  if (typeof resultSummary !== "object" || resultSummary === null) {
+export function readSummaryKey(resultSummary: unknown, field: string): string | null {
+  if (typeof resultSummary !== "object" || resultSummary === null || Array.isArray(resultSummary)) {
     return null;
   }
   const value = (resultSummary as Record<string, unknown>)[field];
   return typeof value === "string" && value.length > 0 ? value : null;
 }
+
+export const videoTracksKey = (resultSummary: unknown): string | null => readSummaryKey(resultSummary, "tracksKey");
 
 /**
  * Reads the constant-frame-rate copy key from a video job's result summary.
@@ -306,6 +309,53 @@ export const videoProxyKey = (resultSummary: unknown): string | null => readSumm
 
 export const videoOriginalProxyKey = (resultSummary: unknown): string | null =>
   readSummaryKey(resultSummary, "originalProxyKey");
+
+const VIDEO_OWNED_SIDECARS = ["proxy.mp4"] as const;
+const VIDEO_SHARED_SIDECARS = ["original-proxy.mp4", "tracks.json.gz", "source.mp4"] as const;
+
+/**
+ * Returns the deduplicated list of `results` bucket keys belonging to a job.
+ * Always includes job-owned keys (`outputKey`, `proxyKey`, and sibling `proxy.mp4` for `.mp4` outputs inside a directory).
+ * When `includeShared` is true (default), also includes shared-lineage keys (`tracksKey`, `sourceKey`,
+ * `originalProxyKey`, and sibling `original-proxy.mp4`, `tracks.json.gz`, `source.mp4`).
+ */
+export function collectJobResultArtifactKeys(
+  job: {
+    outputKey: string | null;
+    resultSummary: unknown;
+  },
+  options?: { includeShared?: boolean },
+): string[] {
+  const includeShared = options?.includeShared ?? true;
+  const keys = new Set<string>();
+  const add = (key: string | null) => {
+    if (key && key.length > 0) {
+      keys.add(key);
+    }
+  };
+
+  add(job.outputKey);
+  add(videoProxyKey(job.resultSummary));
+  if (includeShared) {
+    add(videoTracksKey(job.resultSummary));
+    add(videoSourceKey(job.resultSummary));
+    add(videoOriginalProxyKey(job.resultSummary));
+  }
+
+  if (job.outputKey && job.outputKey.toLowerCase().endsWith(".mp4") && job.outputKey.includes("/")) {
+    const outputDir = path.posix.dirname(job.outputKey);
+    for (const sidecar of VIDEO_OWNED_SIDECARS) {
+      keys.add(path.posix.join(outputDir, sidecar));
+    }
+    if (includeShared) {
+      for (const sidecar of VIDEO_SHARED_SIDECARS) {
+        keys.add(path.posix.join(outputDir, sidecar));
+      }
+    }
+  }
+
+  return Array.from(keys);
+}
 
 /**
  * Serializes a video-render command to re-render a completed video from its saved tracks file per Contract §2D.

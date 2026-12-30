@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildImageRedactCommand, resolveOutputExtension } from "../../src/domain";
+import {
+  buildImageRedactCommand,
+  collectJobResultArtifactKeys,
+  readSummaryKey,
+  resolveOutputExtension,
+  videoTracksKey,
+} from "../../src/domain";
 import { parseBatchConfig } from "../../src/dto";
 
 describe("Command Builder and Extension Mapping (§2A & §5)", () => {
@@ -152,5 +158,89 @@ describe("Command Builder and Extension Mapping (§2A & §5)", () => {
 
     expect(command.params.detection).toEqual({ mode: "max_privacy" });
     expect(command.params.confidenceThresholds).toEqual({ face: 0.08, plate: 0.05 });
+  });
+});
+
+describe("Canonical summary key and artifact key helpers", () => {
+  it("readSummaryKey rejects null, arrays, non-objects, non-strings, and empty strings", () => {
+    expect(readSummaryKey(null, "tracksKey")).toBeNull();
+    expect(readSummaryKey(undefined, "tracksKey")).toBeNull();
+    expect(readSummaryKey(["tracksKey"], "0")).toBeNull();
+    expect(readSummaryKey("not-an-object", "tracksKey")).toBeNull();
+    expect(readSummaryKey({ tracksKey: "" }, "tracksKey")).toBeNull();
+    expect(readSummaryKey({ tracksKey: 123 }, "tracksKey")).toBeNull();
+    expect(readSummaryKey({ tracksKey: "b/j/tracks.json.gz" }, "tracksKey")).toBe("b/j/tracks.json.gz");
+  });
+
+  it("videoTracksKey delegates to readSummaryKey for tracksKey", () => {
+    expect(videoTracksKey({ tracksKey: "b/j/tracks.json.gz" })).toBe("b/j/tracks.json.gz");
+    expect(videoTracksKey({ sourceKey: "b/j/source.mp4" })).toBeNull();
+    expect(videoTracksKey(null)).toBeNull();
+  });
+
+  it("collectJobResultArtifactKeys deduplicates keys and includes sibling sidecars for .mp4 outputs", () => {
+    expect(
+      collectJobResultArtifactKeys({
+        outputKey: "batch/job/result.MP4",
+        resultSummary: null,
+      }),
+    ).toEqual([
+      "batch/job/result.MP4",
+      "batch/job/proxy.mp4",
+      "batch/job/original-proxy.mp4",
+      "batch/job/tracks.json.gz",
+      "batch/job/source.mp4",
+    ]);
+
+    expect(
+      collectJobResultArtifactKeys({
+        outputKey: "batch/job-2/result.mp4",
+        resultSummary: {
+          tracksKey: "batch/job-1/tracks.json.gz",
+          sourceKey: "batch/job-1/source.mp4",
+          proxyKey: "batch/job-2/proxy.mp4",
+          originalProxyKey: "batch/job-1/original-proxy.mp4",
+        },
+      }),
+    ).toEqual([
+      "batch/job-2/result.mp4",
+      "batch/job-2/proxy.mp4",
+      "batch/job-1/tracks.json.gz",
+      "batch/job-1/source.mp4",
+      "batch/job-1/original-proxy.mp4",
+      "batch/job-2/original-proxy.mp4",
+      "batch/job-2/tracks.json.gz",
+      "batch/job-2/source.mp4",
+    ]);
+
+    expect(
+      collectJobResultArtifactKeys({
+        outputKey: "batch/job/result.jpg",
+        resultSummary: null,
+      }),
+    ).toEqual(["batch/job/result.jpg"]);
+
+    expect(
+      collectJobResultArtifactKeys({
+        outputKey: "flat.mp4",
+        resultSummary: null,
+      }),
+    ).toEqual(["flat.mp4"]);
+  });
+
+  it("collectJobResultArtifactKeys with includeShared: false keeps job-owned proxy.mp4 and excludes shared lineage keys", () => {
+    expect(
+      collectJobResultArtifactKeys(
+        {
+          outputKey: "batch/edit-job/result.mp4",
+          resultSummary: {
+            tracksKey: "batch/orig-job/tracks.json.gz",
+            sourceKey: "batch/orig-job/source.mp4",
+            originalProxyKey: "batch/orig-job/original-proxy.mp4",
+          },
+        },
+        { includeShared: false },
+      ),
+    ).toEqual(["batch/edit-job/result.mp4", "batch/edit-job/proxy.mp4"]);
   });
 });
