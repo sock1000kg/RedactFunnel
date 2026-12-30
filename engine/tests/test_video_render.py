@@ -329,7 +329,9 @@ def test_redact_uploads_track_boxes():
         storage_client=storage,
     )
 
-    assert len(storage.uploads) == 1
+    keys = [key for _, key, _, _ in storage.uploads]
+    assert keys[0] == "b/j/tracks.json.gz"
+    assert set(keys) == {"b/j/tracks.json.gz", "b/j/proxy.mp4", "b/j/original-proxy.mp4"}
     bucket, key, data, content_type = storage.uploads[0]
     assert bucket == "results"
     assert key == "b/j/tracks.json.gz"
@@ -337,8 +339,10 @@ def test_redact_uploads_track_boxes():
     decoded = decode_track_boxes(data)
     assert decoded["version"] == 1
     assert summary["tracksKey"] == "b/j/tracks.json.gz"
+    assert summary["proxyKey"] == "b/j/proxy.mp4"
+    assert summary["originalProxyKey"] == "b/j/original-proxy.mp4"
     assert "sourceKey" not in summary
-    assert all(key != "b/j/source.mp4" for _, key, _, _ in storage.uploads)
+    assert all(k != "b/j/source.mp4" for k in keys)
     assert "tracks" not in summary
     assert "counts" in summary
     expected_track_count = summary["counts"]["faceTracks"] + summary["counts"]["plateTracks"]

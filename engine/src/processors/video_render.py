@@ -3,24 +3,26 @@
 Re-renders an original video using per-frame track boxes from tracks.json.gz
 and optional user-drawn CVAT-style keyframe boxes without running AI models.
 """
-import os
-import time
-import math
 import logging
+import math
+import os
 import tempfile
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+
 import numpy as np
 from minio.error import S3Error
 
 from .base import BaseProcessor
 from .image_redact import InvalidInputFileError, TransientStorageError
 from .image_render import clamp_render_box
-from .video_redact import (
+from .video_io import (
     CRF_MAP,
-    RESULT_PROXY_FILENAME,
-    RESULTS_BUCKET,
     ProgressThrottler,
-    VideoRedactProcessor,
+    RESULTS_BUCKET,
+    RESULT_PROXY_FILENAME,
+    RedactionTarget,
+    VideoRenderer,
     decode_track_boxes,
     generate_and_upload_proxy,
     parse_redaction,
@@ -47,13 +49,13 @@ def custom_track_boxes(
     frames: int,
     width: int,
     height: int,
-) -> Dict[int, List[int]]:
+) -> Tuple[Dict[int, List[int]], List[Dict[str, Any]]]:
     """Interpolate and hold boxes for one entry of params.customTracks across frames.
 
     Validates keyframes (non-empty, numeric ms, valid clamped box, strictly
     increasing frame indices) and endMs (>= last keyframe ms), then linearly
-    interpolates each coordinate with numpy.interp and holds the last keyframe's
-    box until endMs. Raises InvalidInputFileError on any invalid input.
+    interpolates each coordinate with vectorized numpy.interp and holds the last
+    keyframe's box until endMs. Returns (boxes_by_frame, normalized_keyframes).
     """
     if not isinstance(track, dict):
         raise InvalidInputFileError(f"Custom track {idx} must be a dictionary.")
@@ -67,6 +69,7 @@ def custom_track_boxes(
 
     keyframe_frames: List[int] = []
     clamped_boxes: List[List[int]] = []
+    normalized_keyframes: List[Dict[str, Any]] = []
     last_ms: float = 0.0
 
     for k, kf in enumerate(keyframes):
@@ -88,6 +91,7 @@ def custom_track_boxes(
 
         keyframe_frames.append(frame_idx)
         clamped_boxes.append(box)
+        normalized_keyframes.append({"ms": ms, "box": box})
         last_ms = float(ms)
 
     end_ms = track.get("endMs")
@@ -98,21 +102,19 @@ def custom_track_boxes(
 
     end_frame = min(frames - 1, max(0, round(float(end_ms) * fps / 1000)))
 
-    xs1 = [b[0] for b in clamped_boxes]
-    ys1 = [b[1] for b in clamped_boxes]
-    xs2 = [b[2] for b in clamped_boxes]
-    ys2 = [b[3] for b in clamped_boxes]
+    frame_grid = np.arange(keyframe_frames[0], end_frame + 1)
+    boxes_arr = np.asarray(clamped_boxes, dtype=float)
+    x1s = np.rint(np.interp(frame_grid, keyframe_frames, boxes_arr[:, 0])).astype(int)
+    y1s = np.rint(np.interp(frame_grid, keyframe_frames, boxes_arr[:, 1])).astype(int)
+    x2s = np.rint(np.interp(frame_grid, keyframe_frames, boxes_arr[:, 2])).astype(int)
+    y2s = np.rint(np.interp(frame_grid, keyframe_frames, boxes_arr[:, 3])).astype(int)
 
-    result: Dict[int, List[int]] = {}
-    for f in range(keyframe_frames[0], end_frame + 1):
-        result[f] = [
-            int(round(float(np.interp(f, keyframe_frames, xs1)))),
-            int(round(float(np.interp(f, keyframe_frames, ys1)))),
-            int(round(float(np.interp(f, keyframe_frames, xs2)))),
-            int(round(float(np.interp(f, keyframe_frames, ys2)))),
-        ]
+    result: Dict[int, List[int]] = {
+        int(f): [int(x1), int(y1), int(x2), int(y2)]
+        for f, x1, y1, x2, y2 in zip(frame_grid, x1s, y1s, x2s, y2s)
+    }
 
-    return result
+    return result, normalized_keyframes
 
 
 class VideoRenderProcessor(BaseProcessor):
@@ -122,9 +124,9 @@ class VideoRenderProcessor(BaseProcessor):
     and optional user-drawn keyframe tracks without running AI detection models.
     """
 
-    def __init__(self, renderer: VideoRedactProcessor):
-        """Initialize with an existing VideoRedactProcessor to share FFmpeg/render helpers."""
-        self.renderer = renderer
+    def __init__(self, renderer: Union[VideoRenderer, Any]):
+        """Initialize with a VideoRenderer (or unwrap ``.renderer`` if a VideoRedactProcessor is passed)."""
+        self.renderer: VideoRenderer = getattr(renderer, "renderer", renderer)
 
     def process(
         self,
@@ -187,10 +189,10 @@ class VideoRenderProcessor(BaseProcessor):
         uploaded_proxy_key: Optional[str] = None
 
         with tempfile.TemporaryDirectory(dir=tempfile.gettempdir(), prefix="vid_render_") as work_dir:
-            input_video_path, metadata, audio_path, _ = self.renderer._prepare_input(work_dir, input_bytes)
+            input_video_path, metadata, audio_path, _ = self.renderer.prepare_input(work_dir, input_bytes)
             output_video_path = os.path.join(work_dir, "output.mp4")
 
-            boxes_by_frame: Dict[int, List[Tuple[List[int], str]]] = {}
+            boxes_by_frame: Dict[int, List[RedactionTarget]] = {}
             for track_entry in track_data.get("tracks", []):
                 if track_entry.get("trackId") in redact_id_set:
                     track_label = str(track_entry.get("label", ""))
@@ -202,7 +204,7 @@ class VideoRenderProcessor(BaseProcessor):
 
             normalized_custom_tracks: List[Dict[str, Any]] = []
             for idx, ct in enumerate(custom_tracks_raw):
-                ct_boxes = custom_track_boxes(
+                ct_boxes, norm_kfs = custom_track_boxes(
                     ct,
                     idx,
                     metadata.fps,
@@ -214,15 +216,7 @@ class VideoRenderProcessor(BaseProcessor):
                     boxes_by_frame.setdefault(f, []).append((box, CUSTOM_TRACK_LABEL))
                 normalized_custom_tracks.append(
                     {
-                        "keyframes": [
-                            {
-                                "ms": kf["ms"],
-                                "box": ct_boxes[
-                                    min(metadata.frames - 1, max(0, round(kf["ms"] * metadata.fps / 1000)))
-                                ],
-                            }
-                            for kf in ct["keyframes"]
-                        ],
+                        "keyframes": norm_kfs,
                         "endMs": ct["endMs"],
                     }
                 )
@@ -233,7 +227,7 @@ class VideoRenderProcessor(BaseProcessor):
                     f"{len(normalized_custom_tracks)} {CUSTOM_TRACK_LABEL} tracks"
                 )
 
-            self.renderer._render_pass(
+            self.renderer.render_pass(
                 input_video_path=input_video_path,
                 output_video_path=output_video_path,
                 audio_path=audio_path,

@@ -45,7 +45,7 @@ def get_processor_registry(pool_type: Optional[str] = None) -> dict[str, BasePro
             ffmpeg_bin=settings.ffmpeg_bin,
             ffprobe_bin=settings.ffprobe_bin,
         )
-        registry["video-render"] = VideoRenderProcessor(renderer=registry["video-redact"])
+        registry["video-render"] = VideoRenderProcessor(renderer=registry["video-redact"].renderer)
 
     return registry
 
