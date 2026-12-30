@@ -70,12 +70,6 @@ INVOKING_GROUP="$(id -gn "$INVOKING_USER")"
 KUBECONFIG="$INVOKING_HOME/.kube/bench-local.yaml"
 KUBE_CONTEXT="bench-local"
 
-# Safety check: ensure we never touch the lab 'default' context
-if [ "$KUBE_CONTEXT" = "default" ]; then
-  echo "ERROR: Refusing to run with context 'default'! The lab context must never be modified." >&2
-  exit 1
-fi
-
 KUBECTL_CMD=(kubectl --kubeconfig "$KUBECONFIG" --context "$KUBE_CONTEXT")
 
 # -----------------------------------------------------------------------------
@@ -246,11 +240,16 @@ echo "==> Setting up namespace imgproc and random secrets..."
 "${KUBECTL_CMD[@]}" create namespace imgproc --dry-run=client -o yaml |
   "${KUBECTL_CMD[@]}" apply -f -
 
+reset_hostpath_dir() {
+  local dir="$1" owner="$2"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  chown "$owner" "$dir"
+}
+
 if ! "${KUBECTL_CMD[@]}" -n imgproc get secret imgproc-minio >/dev/null 2>&1; then
   echo "==> Clearing stale MinIO hostPath data (/opt/imgproc/minio)..."
-  rm -rf /opt/imgproc/minio
-  mkdir -p /opt/imgproc/minio
-  chown 1000:1000 /opt/imgproc/minio
+  reset_hostpath_dir /opt/imgproc/minio 1000:1000
   minio_user="minio_$(openssl rand -hex 4)"
   minio_pass="$(openssl rand -hex 16)"
   "${KUBECTL_CMD[@]}" -n imgproc create secret generic imgproc-minio \
@@ -260,9 +259,7 @@ fi
 
 if ! "${KUBECTL_CMD[@]}" -n imgproc get secret imgproc-postgres >/dev/null 2>&1; then
   echo "==> Clearing stale PostgreSQL hostPath data (/opt/imgproc/postgresql)..."
-  rm -rf /opt/imgproc/postgresql
-  mkdir -p /opt/imgproc/postgresql
-  chown 1001:1001 /opt/imgproc/postgresql
+  reset_hostpath_dir /opt/imgproc/postgresql 1001:1001
   pg_admin_pass="$(openssl rand -hex 16)"
   pg_user_pass="$(openssl rand -hex 16)"
   "${KUBECTL_CMD[@]}" -n imgproc create secret generic imgproc-postgres \
@@ -272,9 +269,7 @@ fi
 
 if ! "${KUBECTL_CMD[@]}" -n imgproc get statefulset nats >/dev/null 2>&1; then
   echo "==> Clearing stale NATS hostPath data (/opt/imgproc/nats)..."
-  rm -rf /opt/imgproc/nats
-  mkdir -p /opt/imgproc/nats
-  chown 1000:1000 /opt/imgproc/nats
+  reset_hostpath_dir /opt/imgproc/nats 1000:1000
 fi
 
 # web login (since phase 2 auth): JWT signing secret + the registration key run.sh registers its bench user with
