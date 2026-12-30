@@ -378,10 +378,18 @@ class ByteTrack:
             for box, s, c, i in zip(xyxy, scores, cls, idxs)
         ]
 
-    def update(self, det: Any, frame: Optional[np.ndarray] = None) -> np.ndarray:
-        """Advance tracking by one frame and return activated tracks ``(M, 8)``.
+    def update(
+        self,
+        det: Any,
+        frame: Optional[np.ndarray] = None,
+        include_new_unconfirmed: bool = False,
+    ) -> np.ndarray:
+        """Advance tracking by one frame and return tracks ``(M, 8)``.
 
         Columns of the returned array are ``[x1, y1, x2, y2, track_id, score, cls, idx]``.
+        When ``include_new_unconfirmed`` is True, also includes tracks initialized on the
+        current frame that are not yet confirmed so callers preserve their assigned IDs
+        without reading private tracker state.
         """
         self.frame_id += 1
         activated_stracks: List[STrack] = []
@@ -485,7 +493,11 @@ class ByteTrack:
             self.tracked_stracks, self.lost_stracks
         )
 
-        output = [t.result for t in self.tracked_stracks if t.is_activated]
+        output = [
+            t.result
+            for t in self.tracked_stracks
+            if t.is_activated or (include_new_unconfirmed and t.start_frame == self.frame_id)
+        ]
         if not output:
             return np.empty((0, 8), dtype=np.float32)
         return np.asarray(output, dtype=np.float32)

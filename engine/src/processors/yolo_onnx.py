@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+import gc
 import logging
+import os
 from typing import Iterator, Optional, Union
 
 import cv2
 import numpy as np
 from PIL import Image
 
+from .base import resolve_model_path
 from .onnx_runtime import create_session
 
 logger = logging.getLogger(__name__)
@@ -191,6 +194,21 @@ def _unletterbox_and_clip(
     return out
 
 
+def _infer_output_format(shape: tuple, num_classes: int) -> Optional[str]:
+    """Classify YOLO ONNX output format once from output tensor shape and class count."""
+    if len(shape) != 3:
+        return None
+    d1, d2 = shape[1], shape[2]
+    expected_raw = 4 + num_classes
+    if d2 == 6 and (not isinstance(d1, int) or d1 <= 1000 or (num_classes != 2 and d1 != expected_raw)):
+        return "end2end"
+    if isinstance(d2, int) and d2 > 1000 and d1 == expected_raw:
+        return "raw"
+    if isinstance(d1, int) and d1 > 1000 and d2 == expected_raw:
+        return "raw"
+    return None
+
+
 class OnnxYoloDetector:
     """ONNX Runtime YOLO detector with dynamic input sizing."""
 
@@ -201,6 +219,9 @@ class OnnxYoloDetector:
         self.input_name = self.session.get_inputs()[0].name
         meta_map = self.session.get_modelmeta().custom_metadata_map or {}
         self.names: dict[int, str] = _parse_names_metadata(meta_map.get("names"))
+        outputs = self.session.get_outputs() if hasattr(self.session, "get_outputs") else []
+        output_shape = tuple(outputs[0].shape) if outputs else ()
+        self._output_format: Optional[str] = _infer_output_format(output_shape, len(self.names))
 
     def predict(
         self,
@@ -227,7 +248,11 @@ class OnnxYoloDetector:
             raise ValueError(f"Unexpected YOLO ONNX output shape: {raw.shape}")
 
         num_classes = len(self.names)
-        if preds.ndim == 2 and preds.shape[1] == 6 and (
+        if self._output_format == "end2end":
+            boxes = self._decode_end2end(preds, conf, r, pad_w, pad_h, orig_w, orig_h)
+        elif self._output_format == "raw":
+            boxes = self._decode_raw(preds, raw.shape, num_classes, conf, iou, r, pad_w, pad_h, orig_w, orig_h)
+        elif preds.ndim == 2 and preds.shape[1] == 6 and (
             num_classes != 2 or self._looks_like_end2end(preds)
         ):
             boxes = self._decode_end2end(preds, conf, r, pad_w, pad_h, orig_w, orig_h)
@@ -322,3 +347,70 @@ class OnnxYoloDetector:
         cls_col = preds[:, 5]
         is_int_like = np.allclose(cls_col, np.round(cls_col), atol=1e-4)
         return bool(is_int_like and np.all(cls_col >= 0))
+
+
+class YoloModelSlot:
+    """Owns a single loaded ``OnnxYoloDetector`` instance in RAM for <= 1.5 GB pods."""
+
+    def __init__(self, initial_model_name: Optional[str] = None) -> None:
+        self.model: Optional[OnnxYoloDetector] = None
+        self.current_model_name: Optional[str] = None
+        self.current_model_path: Optional[str] = None
+        self.model_tag: str = (
+            os.path.splitext(os.path.basename(initial_model_name))[0]
+            if initial_model_name
+            else ""
+        )
+
+    def _switch_to(
+        self,
+        target_path: str,
+        target_model_name: str,
+        lazy: bool = False,
+    ) -> Optional[OnnxYoloDetector]:
+        if self.current_model_path == target_path and (lazy or self.model is not None):
+            return self.model
+
+        logger.info(
+            "Model switch: '%s' -> '%s' (path: %s)",
+            self.current_model_name,
+            target_model_name,
+            target_path,
+        )
+        if self.model is not None:
+            del self.model
+            self.model = None
+            gc.collect()
+
+        self.current_model_name = target_model_name
+        self.current_model_path = target_path
+        self.model_tag = os.path.splitext(os.path.basename(target_path))[0]
+        if lazy:
+            return None
+        self.model = OnnxYoloDetector(target_path)
+        logger.info(
+            "YOLO model (%s) loaded successfully from %s with %d classes!",
+            self.model_tag,
+            target_path,
+            len(self.model.names),
+        )
+        return self.model
+
+    def ensure(self, target_model_name: str, lazy: bool = False) -> Optional[OnnxYoloDetector]:
+        """Resolve ``target_model_name`` and ensure it is the active model in RAM."""
+        target_path = resolve_model_path(target_model_name)
+        return self._switch_to(target_path, target_model_name, lazy=lazy)
+
+    def select_path(self, target_path: str, lazy: bool = True) -> Optional[OnnxYoloDetector]:
+        """Switch the active model by resolved filesystem path."""
+        return self._switch_to(target_path, os.path.basename(target_path), lazy=lazy)
+
+    def get(self) -> OnnxYoloDetector:
+        """Return the loaded detector, lazily instantiating ``current_model_path`` if needed."""
+        if self.model is None:
+            if not self.current_model_path:
+                raise RuntimeError("YoloModelSlot has no model path configured.")
+            logger.info("Loading ONNX YOLO model from: %s...", self.current_model_path)
+            self.model = OnnxYoloDetector(self.current_model_path)
+            logger.info("YOLO model (%s) loaded successfully!", self.model_tag)
+        return self.model

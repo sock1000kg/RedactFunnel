@@ -54,10 +54,9 @@ class Settings(BaseSettings):
     # When omitted (0), resolved from pool type: 10800s for video workers, 300s for image workers.
     job_deadline_seconds: int = 0
 
-    # Video processing & tracking
+    # Video processing
     ffmpeg_bin: str = ""
     ffprobe_bin: str = ""
-    video_tracker: str = "bytetrack.yaml"
 
     # Whitelist biometric cache (Contract §5 & GDPR)
     whitelist_cache_ttl_seconds: int = 900

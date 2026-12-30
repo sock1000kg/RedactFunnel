@@ -10,6 +10,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from src.processors.base import resolve_model_path
 from src.processors.onnx_runtime import create_session
 
 logger = logging.getLogger(__name__)
@@ -71,26 +72,8 @@ class FaceEmbedder:
         self.session = None
         self.backend = None
 
-        candidate_paths = [
-            os.path.join(models_dir, model_name),
-            os.path.join("models", model_name),
-            os.path.join("engine", "models", model_name),
-            os.path.join("/app", "models", model_name),
-            model_name,
-            os.path.join("engine", "models", "mobilefacenet.onnx"),
-            os.path.join("models", "mobilefacenet.onnx"),
-        ]
-
-        model_path = None
-        for p in candidate_paths:
-            if os.path.exists(p) and os.path.isfile(p):
-                model_path = p
-                break
-
-        if not model_path:
-            raise FileNotFoundError(
-                f"Face embedding model '{model_name}' not found in candidate paths: {candidate_paths}"
-            )
+        custom_path = os.path.join(models_dir, model_name)
+        model_path = custom_path if os.path.isfile(custom_path) else resolve_model_path(model_name)
 
         self.model_path = model_path
         self._init_runtime(model_path)

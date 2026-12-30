@@ -297,3 +297,19 @@ def test_plate_ocr_gpu_fails_fast_without_cuda():
     with pytest.raises(RuntimeError, match="DEVICE=gpu"):
         PlateOCRRecognizer(device="gpu")
 
+
+def test_plate_ocr_gpu_reraises_rapidocr_init_error(monkeypatch):
+    """When DEVICE=gpu and RapidOCR init raises, PlateOCRRecognizer must fail fast instead of falling back."""
+    import rapidocr_onnxruntime
+
+    monkeypatch.setattr("src.processors.plate_ocr.is_cuda_active", lambda _device: True)
+    monkeypatch.setattr("src.processors.plate_ocr.preload_gpu_dlls", lambda: None)
+
+    def _boom(**_kwargs):
+        raise RuntimeError("CUDA init exploded")
+
+    monkeypatch.setattr(rapidocr_onnxruntime, "RapidOCR", _boom)
+
+    with pytest.raises(RuntimeError, match="CUDA init exploded"):
+        PlateOCRRecognizer(device="gpu")
+

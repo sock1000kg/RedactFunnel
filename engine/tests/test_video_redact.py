@@ -1188,6 +1188,12 @@ def test_low_score_box_tracking_recovery():
     class MockBoxes:
         def __init__(self, rows):
             self.rows = rows
+            self.cls = np.array([r[0] for r in rows], dtype=float)
+            self.conf = np.array([r[1] for r in rows], dtype=float)
+            self.xyxy = np.array([r[2] for r in rows], dtype=float).reshape(-1, 4)
+
+        def __len__(self):
+            return len(self.conf)
 
         def cpu(self):
             return self

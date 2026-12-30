@@ -15,7 +15,7 @@ from typing import List, Optional, Set, Tuple
 import cv2
 import numpy as np
 
-from src.processors.onnx_runtime import is_cuda_active, preload_gpu_dlls
+from src.processors.onnx_runtime import _normalize_device, is_cuda_active, preload_gpu_dlls
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,8 @@ class PlateOCRRecognizer:
     def _init_rapidocr(self):
         """Initialize RapidOCR engine with ONNX Runtime (recognition-only)."""
         # Let fail-fast RuntimeError propagate when DEVICE=gpu without CUDA.
-        use_cuda = is_cuda_active(self.device)
+        device = _normalize_device(self.device)
+        use_cuda = is_cuda_active(device)
         if use_cuda:
             preload_gpu_dlls()
         try:
@@ -83,6 +84,8 @@ class PlateOCRRecognizer:
                 use_cuda,
             )
         except Exception as e:
+            if device == "gpu":
+                raise
             logger.warning(
                 f"Failed to initialize RapidOCR backend: {e}. OCR will operate in fallback mode."
             )

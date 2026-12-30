@@ -30,9 +30,6 @@ def preload_gpu_dlls() -> None:
     _gpu_dlls_preloaded = True
 
 
-_preload_gpu_dlls = preload_gpu_dlls
-
-
 def _normalize_device(device: str | None) -> str:
     raw = settings.device if device is None else device
     normalized = str(raw).strip().lower()
@@ -91,7 +88,8 @@ def create_session(
     inter_op_num_threads: int = 1,
 ) -> ort.InferenceSession:
     """Create an optimized ONNX Runtime InferenceSession for ``model_path``."""
-    providers = resolve_providers(device)
+    target = _normalize_device(device)
+    providers = resolve_providers(target)
     use_cuda = "CUDAExecutionProvider" in providers
 
     opts = ort.SessionOptions()
@@ -117,7 +115,7 @@ def create_session(
         sess_options=opts,
         providers=session_providers,
     )
-    if _normalize_device(device) == "gpu" and "CUDAExecutionProvider" not in session.get_providers():
+    if target == "gpu" and "CUDAExecutionProvider" not in session.get_providers():
         raise RuntimeError(
             f"DEVICE=gpu requested, but CUDAExecutionProvider failed to initialize for "
             f"{os.path.basename(model_path)} (active providers={session.get_providers()})."

@@ -49,6 +49,7 @@ from .image_redact import InvalidInputFileError
 from .face_embedding import FaceEmbedder
 from .whitelist import WhitelistManager
 from .plate_ocr import PlateWhitelistManager
+from .yolo_onnx import YoloModelSlot
 from src.config import settings
 
 logger = logging.getLogger(__name__)
@@ -1163,7 +1164,6 @@ class VideoRedactProcessor(BaseProcessor):
         imgsz: int = 1280,
         ffmpeg_bin: str = "ffmpeg",
         ffprobe_bin: str = "ffprobe",
-        tracker_config: str = "bytetrack.yaml",
         face_embedder: Optional[FaceEmbedder] = None,
         whitelist_manager: Optional[WhitelistManager] = None,
         plate_whitelist_manager: Optional[PlateWhitelistManager] = None,
@@ -1178,18 +1178,40 @@ class VideoRedactProcessor(BaseProcessor):
         self.storage_client = storage_client
         self.ffmpeg_bin = resolve_ffmpeg_bin(ffmpeg_bin)
         self.ffprobe_bin = resolve_ffprobe_bin(ffprobe_bin)
-        self.tracker_config = tracker_config
         self.model_name = model_name
 
         chosen_model = self._resolve_model_path(model_name)
         self.default_model_path = chosen_model  # used by jobs that do not name a detection mode
-        self.chosen_model_path = chosen_model
-        self.model_tag = os.path.splitext(os.path.basename(chosen_model))[0]
-        self._model = None
+        self._model_slot = YoloModelSlot(initial_model_name=chosen_model)
+        self._model_slot.select_path(chosen_model, lazy=True)
         self.video_encoder = self._probe_video_encoder()
         logger.info(
-            f"Initialized VideoRedactProcessor (model_tag={self.model_tag}, tracker={self.tracker_config}, encoder={self.video_encoder})"
+            f"Initialized VideoRedactProcessor (model_tag={self.model_tag}, encoder={self.video_encoder})"
         )
+
+    @property
+    def _model(self):
+        return self._model_slot.model
+
+    @_model.setter
+    def _model(self, value) -> None:
+        self._model_slot.model = value
+
+    @property
+    def chosen_model_path(self) -> Optional[str]:
+        return self._model_slot.current_model_path
+
+    @chosen_model_path.setter
+    def chosen_model_path(self, value: Optional[str]) -> None:
+        self._model_slot.current_model_path = value
+
+    @property
+    def model_tag(self) -> str:
+        return self._model_slot.model_tag
+
+    @model_tag.setter
+    def model_tag(self, value: str) -> None:
+        self._model_slot.model_tag = value
 
     def _probe_video_encoder(self) -> str:
         """Detect supported H.264 encoder in the current FFmpeg installation at startup."""
@@ -1222,32 +1244,12 @@ class VideoRedactProcessor(BaseProcessor):
         return resolve_model_path(model_name)
 
     def _use_model(self, target_path: str) -> None:
-        """Make ``target_path`` the model the next job runs, dropping the loaded one if it differs.
-
-        Why: a worker holds one YOLO model at a time (the pod memory limit does not fit two), exactly like
-        ImageRedactProcessor._ensure_model. Same weights as the last job: nothing happens, the loaded model is reused.
-        The new weights are loaded lazily by _get_model().
-        """
-        if target_path == self.chosen_model_path:
-            return
-        logger.info(f"Model switch: '{self.chosen_model_path}' -> '{target_path}'")
-        if self._model is not None:
-            del self._model
-            self._model = None
-            import gc
-
-            gc.collect()
-        self.chosen_model_path = target_path
-        self.model_tag = os.path.splitext(os.path.basename(target_path))[0]
+        """Make ``target_path`` the model the next job runs, dropping the loaded one if it differs."""
+        self._model_slot.select_path(target_path, lazy=True)
 
     def _get_model(self):
         """Lazy load ONNX YOLO model."""
-        if self._model is None:
-            from .yolo_onnx import OnnxYoloDetector
-            logger.info(f"Loading ONNX YOLO model for video-redact from: {self.chosen_model_path}...")
-            self._model = OnnxYoloDetector(self.chosen_model_path)
-            logger.info(f"YOLO model ({self.model_tag}) loaded successfully!")
-        return self._model
+        return self._model_slot.get()
 
     def _get_whitelist_manager(self) -> WhitelistManager:
         """Lazily initialize WhitelistManager and FaceEmbedder."""
@@ -1878,21 +1880,15 @@ class VideoRedactProcessor(BaseProcessor):
         the object would then show up as two overlapping tracks. To avoid that, the tracks created on this frame
         are reported too, with the ID ByteTrack will keep using.
         """
-        tracks = tracker.update(det, frame)
+        try:
+            tracks = tracker.update(det, frame, include_new_unconfirmed=True)
+        except TypeError:
+            tracks = tracker.update(det, frame)
         rows = []
         used = set()
         for t in tracks:
             rows.append(([float(v) for v in t[:4]], int(t[4]), float(t[5]), int(t[6])))
             used.add(int(t[7]))
-        for track in getattr(tracker, "tracked_stracks", []):
-            if track.is_activated or track.start_frame != tracker.frame_id:
-                continue
-            r = track.result
-            idx = int(r[7])
-            if idx in used:
-                continue
-            rows.append(([float(v) for v in r[:4]], int(r[4]), float(r[5]), int(r[6])))
-            used.add(idx)
         for i in range(len(det)):
             if i not in used:
                 rows.append((det.xyxy[i].tolist(), None, float(det.conf[i]), int(det.cls[i])))
@@ -1943,7 +1939,7 @@ class VideoRedactProcessor(BaseProcessor):
                     )
                     if not results or len(results) == 0 or results[0] is None:
                         raise RuntimeError("the detector returned no result")
-                    boxes = self._tracked_and_untracked(tracker, results[0].boxes.cpu().numpy(), frame)
+                    boxes = self._tracked_and_untracked(tracker, results[0].boxes, frame)
                     if boxes:
                         for xyxy, box_id, conf, cls_id in boxes:
                             raw_label = model.names.get(cls_id, str(cls_id))

@@ -85,8 +85,8 @@ def test_preload_gpu_dlls_called_once(monkeypatch):
     monkeypatch.setattr(ort_helper, "_gpu_dlls_preloaded", False)
     monkeypatch.setattr(ort_helper.ort, "preload_dlls", lambda: calls.append(1), raising=False)
 
-    ort_helper._preload_gpu_dlls()
-    ort_helper._preload_gpu_dlls()
+    ort_helper.preload_gpu_dlls()
+    ort_helper.preload_gpu_dlls()
 
     assert len(calls) == 1
 
@@ -134,7 +134,7 @@ def test_create_session_sets_cuda_heuristic_option(monkeypatch):
             return ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     monkeypatch.setattr(ort_helper.ort, "InferenceSession", _DummySession)
-    monkeypatch.setattr(ort_helper, "_preload_gpu_dlls", lambda: None)
+    monkeypatch.setattr(ort_helper, "preload_gpu_dlls", lambda: None)
     monkeypatch.setattr(
         ort_helper,
         "resolve_providers",

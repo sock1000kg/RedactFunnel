@@ -13,6 +13,7 @@ from src.processors.bytetrack import ByteTrack
 from src.processors.yolo_onnx import (
     DetectionBoxes,
     OnnxYoloDetector,
+    YoloModelSlot,
     _letterbox,
     _unletterbox_and_clip,
 )
@@ -332,4 +333,104 @@ def test_onnx_yolo_detector_predict_auto_rect_false_feeds_square_tensor() -> Non
     detector.predict(landscape, conf=0.25, imgsz=1280, auto_rect=False)
 
     assert captured["blob"].shape == (1, 3, 1280, 1280)
+
+
+def test_onnx_yolo_detector_one_time_format_detection_blank_raw_two_class() -> None:
+    """A 2-class raw export (1, 8400, 6) with all-zero scores must be decoded as raw, not end2end."""
+    class _FakeInput:
+        name = "images"
+
+    class _FakeOutput:
+        def __init__(self, shape):
+            self.shape = shape
+
+    class _FakeMeta:
+        custom_metadata_map = {"names": "{0: 'Human face', 1: 'Vehicle registration plate'}"}
+
+    class _FakeSession:
+        def __init__(self, out_shape, raw_output):
+            self._out_shape = out_shape
+            self._raw_output = raw_output
+
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def get_outputs(self):
+            return [_FakeOutput(self._out_shape)]
+
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
+        def get_modelmeta(self):
+            return _FakeMeta()
+
+        def run(self, _outputs, _feed):
+            return [self._raw_output]
+
+    blank_raw = np.zeros((1, 8400, 6), dtype=np.float32)
+    with patch("src.processors.yolo_onnx.create_session", return_value=_FakeSession((1, 8400, 6), blank_raw)):
+        detector = OnnxYoloDetector("raw_2class.onnx")
+
+    assert detector._output_format == "raw"
+    with patch.object(detector, "_decode_end2end", side_effect=AssertionError("must not decode as end2end")):
+        res = detector.predict(np.zeros((640, 640, 3), dtype=np.uint8), conf=0.25, imgsz=640)
+    assert len(res[0].boxes) == 0
+
+    with patch("src.processors.yolo_onnx.create_session", return_value=_FakeSession((1, 6, 8400), np.zeros((1, 6, 8400), dtype=np.float32))):
+        assert OnnxYoloDetector("raw_chw.onnx")._output_format == "raw"
+
+    with patch("src.processors.yolo_onnx.create_session", return_value=_FakeSession((1, 300, 6), np.zeros((1, 300, 6), dtype=np.float32))):
+        assert OnnxYoloDetector("end2end.onnx")._output_format == "end2end"
+
+
+def test_yolo_model_slot_swap_and_cache_hit() -> None:
+    """YoloModelSlot reuses the loaded detector on cache hit and swaps cleanly on model change."""
+    slot = YoloModelSlot(initial_model_name="a.onnx")
+    created: list[str] = []
+
+    class _FakeDetector:
+        def __init__(self, path: str) -> None:
+            self.path = path
+            self.names = {0: "Human face", 1: "Vehicle registration plate"}
+            created.append(path)
+
+    with (
+        patch("src.processors.yolo_onnx.resolve_model_path", side_effect=lambda name: f"/models/{name}"),
+        patch("src.processors.yolo_onnx.OnnxYoloDetector", side_effect=_FakeDetector),
+    ):
+        first = slot.ensure("a.onnx")
+        assert first is not None and slot.model_tag == "a"
+        assert slot.ensure("a.onnx") is first
+        assert created == ["/models/a.onnx"]
+
+        second = slot.ensure("b.onnx")
+        assert second is not first and slot.model_tag == "b"
+        assert slot.current_model_path == "/models/b.onnx"
+        assert created == ["/models/a.onnx", "/models/b.onnx"]
+
+
+def test_bytetrack_include_new_unconfirmed() -> None:
+    """include_new_unconfirmed=True returns newly initialized tracks from the current frame."""
+    tracker = ByteTrack(
+        track_high_thresh=0.2,
+        track_low_thresh=0.05,
+        new_track_thresh=0.2,
+        track_buffer=30,
+        match_thresh=0.75,
+        fuse_score=False,
+    )
+    # Frame 1 auto-activates tracks; advance to frame 2 so new tracks start unconfirmed.
+    tracker.update(DetectionBoxes.empty())
+
+    det = DetectionBoxes.from_array(np.array([[100, 100, 180, 180, 0.9, 0]], dtype=np.float32))
+    out_default = tracker.update(det)
+    assert len(out_default) == 0
+
+    # Frame 3: new track at a different location is returned only with include_new_unconfirmed=True.
+    det_new = DetectionBoxes.from_array(np.array([[400, 300, 480, 380, 0.9, 1]], dtype=np.float32))
+    out_with_new = tracker.update(det_new, include_new_unconfirmed=True)
+    assert len(out_with_new) == 1
+    assert int(out_with_new[0, 6]) == 1
+    assert int(out_with_new[0, 7]) == 0
+    assert int(out_with_new[0, 4]) > 0
 
