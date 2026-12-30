@@ -20,7 +20,7 @@ _VALID_DEVICES: frozenset[str] = frozenset({"auto", "cpu", "gpu"})
 _gpu_dlls_preloaded = False
 
 
-def _preload_gpu_dlls() -> None:
+def preload_gpu_dlls() -> None:
     """Preload pip-installed NVIDIA CUDA/cuDNN shared libraries once per process."""
     global _gpu_dlls_preloaded
     if _gpu_dlls_preloaded:
@@ -28,6 +28,9 @@ def _preload_gpu_dlls() -> None:
     if hasattr(ort, "preload_dlls"):
         ort.preload_dlls()
     _gpu_dlls_preloaded = True
+
+
+_preload_gpu_dlls = preload_gpu_dlls
 
 
 def _normalize_device(device: str | None) -> str:
@@ -95,7 +98,7 @@ def create_session(
 
     providers = resolve_providers(device)
     if "CUDAExecutionProvider" in providers:
-        _preload_gpu_dlls()
+        preload_gpu_dlls()
     session_providers = [
         ("CUDAExecutionProvider", _CUDA_PROVIDER_OPTIONS)
         if p == "CUDAExecutionProvider"
@@ -107,6 +110,11 @@ def create_session(
         sess_options=opts,
         providers=session_providers,
     )
+    if _normalize_device(device) == "gpu" and "CUDAExecutionProvider" not in session.get_providers():
+        raise RuntimeError(
+            f"DEVICE=gpu requested, but CUDAExecutionProvider failed to initialize for "
+            f"{os.path.basename(model_path)} (active providers={session.get_providers()})."
+        )
     logger.info(
         "Created ONNX Runtime session for %s with providers=%s",
         os.path.basename(model_path),

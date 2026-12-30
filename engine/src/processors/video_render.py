@@ -252,9 +252,6 @@ class VideoRenderProcessor(BaseProcessor):
             if not os.path.exists(output_video_path) or os.path.getsize(output_video_path) == 0:
                 raise RuntimeError("Failed to encode or export rendered video file.")
 
-            with open(output_video_path, "rb") as f:
-                output_bytes = f.read()
-
             if active_storage is not None and output_key:
                 uploaded_proxy_key = generate_and_upload_proxy(
                     output_video_path,
@@ -264,6 +261,9 @@ class VideoRenderProcessor(BaseProcessor):
                     self.renderer.ffmpeg_bin,
                     metadata.fps,
                 )
+
+            with open(output_video_path, "rb") as f:
+                output_bytes = f.read()
 
         processing_time_ms = int((time.monotonic() - start_time) * 1000)
 

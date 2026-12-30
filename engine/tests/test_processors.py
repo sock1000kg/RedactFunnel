@@ -222,3 +222,20 @@ def test_oval_mask_cached_readonly_and_uint16_blend_parity():
     ).astype(np.uint8)
 
     assert np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16))) <= 1
+
+
+def test_oval_mask_uncached_for_large_rois_and_uint16_safe():
+    import numpy as np
+    from src.processors.base import _oval_mask, apply_redaction_style
+
+    large_a = _oval_mask(300, 300)
+    large_b = _oval_mask(300, 300)
+    assert large_a is not large_b
+    assert np.array_equal(large_a, large_b)
+
+    roi_u16 = np.full((80, 60, 3), 50000, dtype=np.uint16)
+    out_u16 = apply_redaction_style(roi_u16, style="blackout", shape="oval")
+    assert out_u16.dtype == np.uint16
+    assert out_u16[40, 30].max() == 0
+    for r, c in [(0, 0), (0, 59), (79, 0), (79, 59)]:
+        assert np.all(out_u16[r, c] == 50000)

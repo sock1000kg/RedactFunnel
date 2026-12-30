@@ -115,7 +115,12 @@ class FaceEmbedder:
                 self._align_unavailable = True
                 self._warn_align_once(f"{self._align_path} not found")
             else:
-                self._align_session = create_session(self._align_path, device=self.device)
+                try:
+                    self._align_session = create_session(self._align_path, device=self.device)
+                except Exception as e:
+                    self._align_unavailable = True
+                    self._warn_align_once(f"failed to load {self._align_path}: {e}")
+                    return None
                 self._align_input_name = self._align_session.get_inputs()[0].name
                 self._align_output_names = [o.name for o in self._align_session.get_outputs()]
         return self._align_session

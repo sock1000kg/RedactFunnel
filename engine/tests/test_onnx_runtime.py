@@ -98,7 +98,9 @@ def test_create_session_preloads_dlls_only_for_cuda(monkeypatch):
 
     class _DummySession:
         def __init__(self, model_path, sess_options=None, providers=None):
-            self._providers = providers or []
+            self._providers = [
+                p[0] if isinstance(p, tuple) else p for p in (providers or [])
+            ]
 
         def get_providers(self):
             return self._providers
@@ -145,3 +147,23 @@ def test_create_session_sets_cuda_heuristic_option(monkeypatch):
         ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC"}),
         "CPUExecutionProvider",
     ]
+
+
+def test_create_session_gpu_raises_on_silent_cpu_fallback(monkeypatch):
+    class _CpuFallbackSession:
+        def __init__(self, model_path, sess_options=None, providers=None):
+            pass
+
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
+    monkeypatch.setattr(ort_helper.ort, "InferenceSession", _CpuFallbackSession)
+    monkeypatch.setattr(ort_helper, "preload_gpu_dlls", lambda: None)
+    monkeypatch.setattr(
+        ort_helper,
+        "resolve_providers",
+        lambda device=None: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+    )
+
+    with pytest.raises(RuntimeError, match="CUDAExecutionProvider failed to initialize"):
+        ort_helper.create_session("dummy.onnx", device="gpu")

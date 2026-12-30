@@ -158,4 +158,38 @@ describe("drawRedaction", () => {
     expect(fake.ellipse).not.toHaveBeenCalled();
     expect(fake.clip).not.toHaveBeenCalled();
   });
+
+  it("early-returns without saving or drawing for zero/out-of-bounds oval boxes", async () => {
+    installFakeCanvas(true);
+    const drawRedaction = await loadDrawRedaction();
+    const canvas = mainCanvas(200, 100);
+    const context = canvas.getContext("2d") as unknown as CanvasRenderingContext2D;
+    const fake = contexts.get(canvas) as FakeContext;
+
+    expect(() =>
+      drawRedaction(context, { x: 250, y: 150, width: 40, height: 30 }, "blackout", 15, 0.1, "oval"),
+    ).not.toThrow();
+    expect(() =>
+      drawRedaction(context, { x: 10, y: 10, width: 0, height: 30 }, "blackout", 15, 0.1, "oval"),
+    ).not.toThrow();
+    expect(fake.save).not.toHaveBeenCalled();
+    expect(fake.restore).not.toHaveBeenCalled();
+    expect(fake.ellipse).not.toHaveBeenCalled();
+    expect(fake.fillRect).not.toHaveBeenCalled();
+  });
+
+  it("centers left-edge clamped oval on the clamped [x, x2] interval", async () => {
+    installFakeCanvas(true);
+    const drawRedaction = await loadDrawRedaction();
+    const canvas = mainCanvas(200, 100);
+    const context = canvas.getContext("2d") as unknown as CanvasRenderingContext2D;
+    const fake = contexts.get(canvas) as FakeContext;
+
+    // Raw box starts at x = -10, width = 50, padding = 0 -> clamped [0, 40], center x = 20, radius x = 20.
+    drawRedaction(context, { x: -10, y: 20, width: 50, height: 30 }, "blackout", 15, 0, "oval");
+    expect(fake.save).toHaveBeenCalledTimes(1);
+    expect(fake.restore).toHaveBeenCalledTimes(1);
+    expect(fake.ellipse).toHaveBeenCalledWith(20, 35, 20, 15, 0, 0, Math.PI * 2);
+    expect(fake.fillRect).toHaveBeenCalledWith(0, 20, 40, 30);
+  });
 });

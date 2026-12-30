@@ -175,7 +175,7 @@ def generate_edit_proxy(input_path: str, output_path: str, ffmpeg_bin: str, fps:
         "-loglevel", "error",
         "-y",
         "-i", input_path,
-        "-vf", "scale=-2:'min(720,ih)'",
+        "-vf", "scale=-2:'min(720,trunc(ih/2)*2)'",
         "-g", str(gop),
         "-keyint_min", str(gop),
         "-sc_threshold", "0",
@@ -1700,9 +1700,6 @@ class VideoRedactProcessor(BaseProcessor):
             if not os.path.exists(output_video_path) or os.path.getsize(output_video_path) == 0:
                 raise RuntimeError("Failed to encode or export redacted video file.")
 
-            with open(output_video_path, "rb") as f:
-                output_bytes = f.read()
-
             if active_storage is not None and output_key:
                 uploaded_proxy_key = generate_and_upload_proxy(
                     output_video_path,
@@ -1720,6 +1717,9 @@ class VideoRedactProcessor(BaseProcessor):
                     self.ffmpeg_bin,
                     metadata.fps,
                 )
+
+            with open(output_video_path, "rb") as f:
+                output_bytes = f.read()
 
         processing_time_ms = int((time.monotonic() - start_time) * 1000)
 

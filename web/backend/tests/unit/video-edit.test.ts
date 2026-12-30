@@ -486,6 +486,26 @@ describe("Video Edit Unit Tests (Task 12)", () => {
       expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, sourceKey);
       expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, originalProxyKey);
     });
+
+    it("deletes sibling proxy.mp4 and original-proxy.mp4 for a failed .mp4 job with resultSummary = null", async () => {
+      const failedVideoJob = {
+        ...completedVideoJob,
+        status: JobStatus.FAILED,
+        resultSummary: null,
+      };
+      vi.spyOn(jobRepository, "getJobOwnedByUser").mockResolvedValue(failedVideoJob as any);
+      vi.spyOn(jobRepository, "getActiveEditJob").mockResolvedValue(null);
+      vi.spyOn(jobRepository, "countOtherJobsWithInput").mockResolvedValue(0);
+      vi.spyOn(jobRepository, "countJobsByBatchId").mockResolvedValue(2);
+      vi.spyOn(jobRepository, "deleteJob").mockResolvedValue();
+      vi.spyOn(retentionService, "checkAndCleanBatchWhitelist").mockResolvedValue();
+      const deleteObjSpy = vi.spyOn(storage, "deleteObject").mockResolvedValue();
+
+      await deleteJobById(jobId, userId);
+
+      expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, `${batchId}/${jobId}/proxy.mp4`);
+      expect(deleteObjSpy).toHaveBeenCalledWith(RESULTS_BUCKET, `${batchId}/${jobId}/original-proxy.mp4`);
+    });
   });
 
   describe("6. Controller: getJobTracksHandler", () => {

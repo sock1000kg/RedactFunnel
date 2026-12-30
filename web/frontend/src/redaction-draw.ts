@@ -33,18 +33,25 @@ export function drawRedaction(
   const vertical = box.height * padding;
   const x = Math.max(0, box.x - horizontal);
   const y = Math.max(0, box.y - vertical);
-  const width = Math.min(context.canvas.width - x, box.width + horizontal * 2);
-  const height = Math.min(context.canvas.height - y, box.height + vertical * 2);
+  const x2 = Math.min(context.canvas.width, box.x + box.width + horizontal);
+  const y2 = Math.min(context.canvas.height, box.y + box.height + vertical);
+  const width = x2 - x;
+  const height = y2 - y;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
 
   const isOval = shape === "oval";
   if (isOval) {
     context.save();
-    context.beginPath();
-    context.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2);
-    context.clip();
   }
 
   try {
+    if (isOval) {
+      context.beginPath();
+      context.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2);
+      context.clip();
+    }
     if (style === "blackout") {
       context.fillStyle = "#000000"; // the Engine's blackout is pure black (np.zeros_like)
       context.fillRect(x, y, width, height);

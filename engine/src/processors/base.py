@@ -162,8 +162,10 @@ def redaction_shape_for_label(label: Optional[str]) -> str:
     return "oval" if (label or "").strip().lower() == "face" else "rect"
 
 
-@lru_cache(maxsize=256)
-def _oval_mask(h: int, w: int) -> np.ndarray:
+_OVAL_MASK_CACHE_MAX_PIXELS = 256 * 256
+
+
+def _build_oval_mask(h: int, w: int) -> np.ndarray:
     mask = np.zeros((h, w), dtype=np.uint8)
     cv2.ellipse(
         mask,
@@ -182,6 +184,17 @@ def _oval_mask(h: int, w: int) -> np.ndarray:
     mask_u16 = mask.astype(np.uint16)
     mask_u16.setflags(write=False)
     return mask_u16
+
+
+@lru_cache(maxsize=128)
+def _oval_mask_cached(h: int, w: int) -> np.ndarray:
+    return _build_oval_mask(h, w)
+
+
+def _oval_mask(h: int, w: int) -> np.ndarray:
+    if h * w <= _OVAL_MASK_CACHE_MAX_PIXELS:
+        return _oval_mask_cached(h, w)
+    return _build_oval_mask(h, w)
 
 
 def apply_redaction_style(
@@ -234,7 +247,14 @@ def apply_redaction_style(
     m = _oval_mask(h, w)
     if roi.ndim == 3:
         m = m[..., np.newaxis]
-    return ((redacted.astype(np.uint16) * m + roi.astype(np.uint16) * (255 - m) + 127) // 255).astype(np.uint8)
+    if roi.dtype == np.uint8:
+        return ((redacted.astype(np.uint16) * m + roi.astype(np.uint16) * (255 - m) + 127) // 255).astype(np.uint8)
+    alpha = m.astype(np.float32) / 255.0
+    blended = redacted.astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha)
+    if np.issubdtype(roi.dtype, np.integer):
+        info = np.iinfo(roi.dtype)
+        blended = np.clip(np.round(blended), info.min, info.max)
+    return blended.astype(roi.dtype)
 
 
 class BaseProcessor(ABC):

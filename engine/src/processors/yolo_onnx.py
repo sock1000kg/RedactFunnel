@@ -105,16 +105,21 @@ class DetectionResult:
     boxes: DetectionBoxes
 
 
-def _to_rgb_uint8(source: Union[Image.Image, np.ndarray]) -> np.ndarray:
+def _to_bgr_or_rgb(source: Union[Image.Image, np.ndarray]) -> tuple[np.ndarray, bool]:
+    """Convert source to a 3-channel uint8 array and return ``(img, swap_rb)``.
+
+    3-channel numpy arrays (BGR OpenCV frames) skip full-resolution BGR->RGB conversion
+    and let ``cv2.dnn.blobFromImage`` swap channels on the letterboxed tensor instead.
+    """
     if isinstance(source, Image.Image):
         img = source if source.mode == "RGB" else source.convert("RGB")
-        return np.asarray(img, dtype=np.uint8)
+        return np.asarray(img, dtype=np.uint8), False
     if isinstance(source, np.ndarray):
         if source.ndim == 2:
-            return cv2.cvtColor(source, cv2.COLOR_GRAY2RGB)
+            return cv2.cvtColor(source, cv2.COLOR_GRAY2RGB), False
         if source.ndim == 3 and source.shape[2] == 4:
-            return cv2.cvtColor(source, cv2.COLOR_BGRA2RGB)
-        return cv2.cvtColor(source, cv2.COLOR_BGR2RGB)
+            return cv2.cvtColor(source, cv2.COLOR_BGRA2RGB), False
+        return source, True
     raise TypeError(f"Unsupported source type: {type(source).__name__}")
 
 
@@ -141,6 +146,8 @@ def _letterbox(
     bottom = int(round(dh + 0.1))
     left = int(round(dw - 0.1))
     right = int(round(dw + 0.1))
+    if top == 0 and bottom == 0 and left == 0 and right == 0:
+        return resized, r, dw, dh
     padded = cv2.copyMakeBorder(
         resized,
         top,
@@ -198,11 +205,11 @@ class OnnxYoloDetector:
         verbose: bool = False,
     ) -> list[DetectionResult]:
         del verbose  # Kept for drop-in compatibility with Ultralytics .predict() callers.
-        img_rgb = _to_rgb_uint8(source)
-        orig_h, orig_w = img_rgb.shape[:2]
+        img, swap_rb = _to_bgr_or_rgb(source)
+        orig_h, orig_w = img.shape[:2]
 
-        padded, r, pad_w, pad_h = _letterbox(img_rgb, (imgsz, imgsz), stride=32)
-        blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=False, crop=False)
+        padded, r, pad_w, pad_h = _letterbox(img, (imgsz, imgsz), stride=32)
+        blob = cv2.dnn.blobFromImage(padded, scalefactor=1.0 / 255.0, swapRB=swap_rb, crop=False)
         raw = self.session.run(None, {self.input_name: blob})[0]
 
         if raw.ndim == 3 and raw.shape[0] == 1:

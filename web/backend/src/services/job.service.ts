@@ -78,7 +78,9 @@ export async function deleteJobById(id: string, userId: string): Promise<void> {
     }
     await storage.deleteObject(RESULTS_BUCKET, job.outputKey);
     const summary = job.resultSummary as Record<string, unknown> | null;
-    const proxyKey = videoProxyKey(summary);
+    const isMp4Output = job.outputKey.toLowerCase().endsWith(".mp4");
+    const outputDir = path.posix.dirname(job.outputKey);
+    const proxyKey = videoProxyKey(summary) ?? (isMp4Output ? path.posix.join(outputDir, "proxy.mp4") : null);
     if (proxyKey) {
       await storage.deleteObject(RESULTS_BUCKET, proxyKey);
     }
@@ -91,10 +93,14 @@ export async function deleteJobById(id: string, userId: string): Promise<void> {
       if (sourceKey) {
         await storage.deleteObject(RESULTS_BUCKET, sourceKey);
       }
-      const origProxyKey = videoOriginalProxyKey(summary);
+      const origProxyKey =
+        videoOriginalProxyKey(summary) ?? (isMp4Output ? path.posix.join(outputDir, "original-proxy.mp4") : null);
       if (origProxyKey) {
         await storage.deleteObject(RESULTS_BUCKET, origProxyKey);
       }
+    } else if (!tracksKey && isMp4Output) {
+      // Failed video jobs can leave behind an uploaded original-proxy.mp4 with resultSummary = null.
+      await storage.deleteObject(RESULTS_BUCKET, path.posix.join(outputDir, "original-proxy.mp4"));
     }
   } catch (err) {
     console.error(`Failed to delete files of job ${job.id}`, err);

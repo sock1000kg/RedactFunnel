@@ -230,3 +230,42 @@ def test_onnx_yolo_detector_blob_from_image_parity() -> None:
     assert blob.flags["C_CONTIGUOUS"]
     np.testing.assert_allclose(blob, expected_blob, atol=1e-6)
 
+
+def test_onnx_yolo_detector_bgr_ndarray_matches_rgb_pil() -> None:
+    """BGR numpy input with swapRB=True produces identical blobs and boxes as RGB PIL input."""
+    rng = np.random.default_rng(7)
+    rgb = rng.integers(0, 256, size=(480, 640, 3), dtype=np.uint8)
+    bgr = rgb[:, :, ::-1].copy()
+    pil_img = Image.fromarray(rgb, mode="RGB")
+
+    captured_blobs: list[np.ndarray] = []
+
+    class _FakeInput:
+        name = "images"
+
+    class _FakeMeta:
+        custom_metadata_map = {"names": "{0: 'Human face', 1: 'Vehicle registration plate'}"}
+
+    class _FakeSession:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def get_modelmeta(self):
+            return _FakeMeta()
+
+        def run(self, _outputs, feed):
+            captured_blobs.append(feed["images"].copy())
+            return [np.array([[[10.0, 20.0, 110.0, 140.0, 0.9, 0.0]]], dtype=np.float32)]
+
+    with patch("src.processors.yolo_onnx.create_session", return_value=_FakeSession()):
+        detector = OnnxYoloDetector("fake.onnx")
+
+    res_pil = detector.predict(pil_img, conf=0.25, imgsz=640)[0].boxes
+    res_bgr = detector.predict(bgr, conf=0.25, imgsz=640)[0].boxes
+
+    assert len(captured_blobs) == 2
+    np.testing.assert_array_equal(captured_blobs[0], captured_blobs[1])
+    np.testing.assert_array_equal(res_pil.xyxy, res_bgr.xyxy)
+    np.testing.assert_array_equal(res_pil.conf, res_bgr.conf)
+    np.testing.assert_array_equal(res_pil.cls, res_bgr.cls)
+
